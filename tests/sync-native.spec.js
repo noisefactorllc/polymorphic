@@ -109,6 +109,21 @@ test('native receiver accepts webgl2 scene bytes while audio and video share the
     await acceptNativeReceiverBytes(page)
 })
 
+// The Shape3D starter is the product's published volume-rendering program:
+// shape3d fills a 3D texture and render3d presents it through the volume
+// renderer before the pipeline's output pass. This leg drives the same
+// native receiver with that published program, so the receiver must accept
+// those real rendered bytes on WebGL2.
+const shape3dDsl = 'search synth3d, filter3d, render\nshape3d(speedA: -2, speedB: 2).render3d(threshold: 0.75).write(o0)\nrender(o0)'
+const shape3dSetup = (page, fullApp, backend) => setup(page, fullApp, backend, shape3dDsl)
+const connectShape3dReceiver = createNativeReceiverConnect(shape3dSetup, getEndpoint)
+
+test('native receiver accepts webgl2 shape3d volume bytes while audio and video share the grant', async ({ page }) => {
+    test.slow()
+    await connectShape3dReceiver(page, 'webgl2')
+    await acceptNativeReceiverBytes(page)
+})
+
 test('the receiver acceptance poll rides out a lifecycle close mid-poll', async ({ page }) => {
     test.slow()
     await connectNativeReceiver(page, 'webgl2')

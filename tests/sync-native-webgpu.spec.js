@@ -61,6 +61,21 @@ test('native receiver accepts webgpu scene bytes while audio and video share the
     await acceptNativeReceiverBytes(page)
 })
 
+// The Shape3D starter is the product's published volume-rendering program:
+// shape3d fills a 3D texture and render3d presents it through the volume
+// renderer before the pipeline's output pass. This leg drives the same
+// native receiver with that published program, so the receiver must accept
+// those real rendered bytes on WebGPU.
+const shape3dDsl = 'search synth3d, filter3d, render\nshape3d(speedA: -2, speedB: 2).render3d(threshold: 0.75).write(o0)\nrender(o0)'
+const shape3dSetup = (page, fullApp, backend) => createSetup(getEndpoint)(page, fullApp, backend, shape3dDsl)
+const connectShape3dReceiver = createNativeReceiverConnect(shape3dSetup, getEndpoint)
+
+test('native receiver accepts webgpu shape3d volume bytes while audio and video share the grant', async ({ page }) => {
+    test.slow()
+    await connectShape3dReceiver(page, 'webgpu')
+    await acceptNativeReceiverBytes(page)
+})
+
 // A recompile can turn a node's output into a storage target at the same
 // size. The pipeline must then recreate the reused texture with the usage
 // the new spec needs; reusing the old texture without storage usage makes
