@@ -231,6 +231,44 @@ test('a thumbnail is the frame on screen, and taking one does not advance a paus
   await expect.poll(() => thumbnailPixel(page)).toEqual([0, 0, 255, 255])
 })
 
+test('a thumbnail follows the live canvas after WebGL context recovery', async ({ page }) => {
+  await loadAgent(page)
+  await page.evaluate(dsl => window.PolymorphicAgent.setProgram({ dsl }), BLUE)
+  await expect.poll(() => thumbnailPixel(page)).toEqual([0, 0, 255, 255])
+  await page.waitForFunction(() => window.__poly.renderer.isRunning)
+
+  await page.evaluate(() => {
+    const canvas = window.__poly.renderer.canvas
+    const loss = canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+    if (!loss) throw new Error('WEBGL_lose_context is required to verify thumbnail recovery')
+    window.__thumbnailCanvas = canvas
+    window.__thumbnailContextLoss = loss
+    loss.loseContext()
+  })
+  await page.waitForFunction(() =>
+    window.__poly.renderer.contextLost && !window.__poly.renderer.isRunning)
+  await page.evaluate(() => window.__thumbnailContextLoss.restoreContext())
+  await page.waitForFunction(() =>
+    window.__poly.renderer.canvas !== window.__thumbnailCanvas && window.__poly.renderer.isRunning)
+
+  const recovered = await page.evaluate(async () => {
+    const renderer = window.__poly.renderer
+    return {
+      originalConnected: window.__thumbnailCanvas.isConnected,
+      liveConnected: renderer.canvas.isConnected,
+      liveMatchesDOM: renderer.canvas === document.getElementById('canvas'),
+      program: (await window.PolymorphicAgent.getProgram()).result.dsl,
+    }
+  })
+  expect(recovered).toEqual({
+    originalConnected: false,
+    liveConnected: true,
+    liveMatchesDOM: true,
+    program: BLUE,
+  })
+  await expect.poll(() => thumbnailPixel(page)).toEqual([0, 0, 255, 255])
+})
+
 test('a WebGL2 thumbnail has the canvas\'s colours, the right way up', async ({ page }) => {
   await loadAgent(page)
   const out = await cornerPixels(page)

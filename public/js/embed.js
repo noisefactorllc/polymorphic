@@ -3341,7 +3341,7 @@ function setAgentView(panel, visible) {
 /** The app references and actions that the agent commands use. */
 const agentApp = {
     get renderer() { return renderer },
-    get canvas() { return canvas },
+    get canvas() { return renderer?.canvas ?? canvas },
     get tempoBar() { return document.getElementById('tempo-bar') },
     getDsl: () => dslEditor?.value || '',
     isRunning: () => programRuns(dslEditor?.value || ''),
