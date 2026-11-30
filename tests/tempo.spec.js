@@ -296,18 +296,19 @@ test('phase slider produces distinct rendered pixels across 0..1 and identical p
     inner.stop()
     await inner.render(0.2)
 
-    const scrub = (v) => {
+    const scrub = async (v) => {
       range.value = String(v)
       range.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 0))
       return { lastTime: inner.lastTime, png: canvas.toDataURL('image/png') }
     }
 
-    const p0 = scrub(0)
-    const p25 = scrub(0.25)
-    const p50 = scrub(0.5)
-    const p75 = scrub(0.75)
-    const p90 = scrub(0.9)
-    const p100 = scrub(1)
+    const p0 = await scrub(0)
+    const p25 = await scrub(0.25)
+    const p50 = await scrub(0.5)
+    const p75 = await scrub(0.75)
+    const p90 = await scrub(0.9)
+    const p100 = await scrub(1)
 
     return {
       times: [p0.lastTime, p25.lastTime, p50.lastTime, p75.lastTime, p90.lastTime, p100.lastTime],
