@@ -59,6 +59,10 @@ class TempoController {
         this._source = 'manual'   // 'manual' | 'midi'
         this._phaseOffset = 0
         this._loopAnchorMs = null
+        this._pausedBaseTime = null
+        this._lastPausedRenderedTime = null
+        this._pendingPausedTime = null
+        this._pausedRenderInFlight = false
         this._midiClock = null
         this._midiStatus = 'no-device'
         this._sourceListeners = []
@@ -77,6 +81,10 @@ class TempoController {
         this._source = this._loadSource()
         this._phaseOffset = this._clampPhase(this._scheduler?.phaseOffset ?? 0)
         this._loopAnchorMs = null
+        this._pausedBaseTime = null
+        this._lastPausedRenderedTime = null
+        this._pendingPausedTime = null
+        this._pausedRenderInFlight = false
 
         // Restore the persisted BPM before anything else reads the tempo: the
         // shared component starts its scheduler at the boot default (120) on
@@ -183,6 +191,9 @@ class TempoController {
             inner.setLoopDuration(this.barSeconds())
             const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
             this._loopAnchorMs = Number.isFinite(inner._loopStartTime) ? inner._loopStartTime : now
+            this._pausedBaseTime = null
+            this._lastPausedRenderedTime = null
+            this._pendingPausedTime = null
             this._applyPhaseToRenderer({ renderIfPaused: false })
         }
     }
@@ -205,18 +216,74 @@ class TempoController {
         const nextWrapped = this._wrappedPhase(this._phaseOffset)
         inner._loopStartTime = this._loopAnchorMs - (nextWrapped * duration * 1000)
 
-        if (renderIfPaused && inner.isRunning === false && typeof inner.render === 'function') {
+        if (inner.isRunning !== false) {
+            this._pausedBaseTime = null
+            this._lastPausedRenderedTime = null
+            this._pendingPausedTime = null
+            return
+        }
+
+        if (renderIfPaused && typeof inner.render === 'function') {
             let targetTime
             if (reset) {
+                this._pausedBaseTime = 0
                 targetTime = 0
-            } else if (prevWrapped !== null && Number.isFinite(inner.lastTime)) {
-                const baseTime = ((inner.lastTime - prevWrapped) % 1 + 1) % 1
-                targetTime = (baseTime + nextWrapped) % 1
             } else {
-                const elapsed = Math.max(0, (now - inner._loopStartTime) / 1000)
-                targetTime = (elapsed % duration) / duration
+                const externalAdvance = !this._pausedRenderInFlight &&
+                    this._lastPausedRenderedTime !== null &&
+                    Number.isFinite(inner.lastTime) &&
+                    Math.abs(inner.lastTime - this._lastPausedRenderedTime) > 1e-9
+                if (this._pausedBaseTime === null || externalAdvance) {
+                    if (prevWrapped !== null && Number.isFinite(inner.lastTime)) {
+                        this._pausedBaseTime = ((inner.lastTime - prevWrapped) % 1 + 1) % 1
+                    } else {
+                        const elapsed = Math.max(0, (now - this._loopAnchorMs) / 1000)
+                        this._pausedBaseTime = (elapsed % duration) / duration
+                    }
+                }
+                targetTime = (this._pausedBaseTime + nextWrapped) % 1
             }
-            inner.render(targetTime)
+            this._schedulePausedRender(inner, targetTime)
+        }
+    }
+
+    _schedulePausedRender(inner, targetTime) {
+        this._pendingPausedTime = targetTime
+        if (this._pausedRenderInFlight) return
+        this._drainPausedRender(inner)
+    }
+
+    _drainPausedRender(inner) {
+        if (this._pendingPausedTime === null) return
+        if (this._renderer?.inner !== inner || inner.isRunning !== false) {
+            this._pendingPausedTime = null
+            return
+        }
+        const time = this._pendingPausedTime
+        this._pendingPausedTime = null
+        let result
+        try {
+            result = inner.render(time)
+        } catch {
+            return
+        }
+        if (result && typeof result.then === 'function') {
+            this._pausedRenderInFlight = true
+            result.then(
+                () => {
+                    if (this._renderer?.inner !== inner) return
+                    this._pausedRenderInFlight = false
+                    this._lastPausedRenderedTime = time
+                    this._drainPausedRender(inner)
+                },
+                () => {
+                    if (this._renderer?.inner !== inner) return
+                    this._pausedRenderInFlight = false
+                    this._drainPausedRender(inner)
+                }
+            )
+        } else {
+            this._lastPausedRenderedTime = time
         }
     }
 

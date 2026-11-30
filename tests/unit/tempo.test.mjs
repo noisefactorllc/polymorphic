@@ -322,3 +322,55 @@ test('resetPhase zeroes phase and re-anchors loop start, and paused scrub render
         assert.strictEqual(renderer.rendered[3], 0)
     })
 })
+
+test('rapid paused phase moves preserve base time across async render() calls', async () => {
+    await withLocalStorage(async () => {
+        const scheduler = phaseSchedulerStub({ bpm: 120, divider: 4 })
+        const scheduled = []
+        const inner = {
+            _loopDuration: 8,
+            _loopStartTime: 10_000,
+            get loopDuration() { return this._loopDuration },
+            isRunning: false,
+            lastTime: 0.2,
+            setLoopDuration(d) {
+                this._loopDuration = d
+                this._loopStartTime = 10_000
+            },
+            render(t) {
+                scheduled.push(t)
+                return Promise.resolve().then(() => {
+                    this.lastTime = t
+                })
+            },
+        }
+        tempoController.init({ tempoBar: { scheduler }, renderer: { inner } })
+
+        // Issue two rapid phase moves before the first async render commits lastTime
+        scheduler.setPhaseOffset(0.25)
+        scheduler.setPhaseOffset(0.5)
+        await new Promise((r) => setTimeout(r, 0))
+
+        assert.strictEqual(scheduled.length, 2)
+        assert.ok(Math.abs(scheduled[0] - 0.45) < 1e-9)
+        assert.ok(Math.abs(scheduled[1] - 0.7) < 1e-9)
+        assert.ok(Math.abs(inner.lastTime - 0.7) < 1e-9)
+
+        // Coalesce multiple in-flight moves to the latest target (0.2 + 0.9 => 0.1)
+        scheduler.setPhaseOffset(0.6)
+        scheduler.setPhaseOffset(0.75)
+        scheduler.setPhaseOffset(0.9)
+        await new Promise((r) => setTimeout(r, 0))
+
+        assert.strictEqual(scheduled.length, 4) // 0.8 in-flight, then coalesced final 0.1
+        assert.ok(Math.abs(scheduled[2] - 0.8) < 1e-9)
+        assert.ok(Math.abs(scheduled[3] - 0.1) < 1e-9)
+        assert.ok(Math.abs(inner.lastTime - 0.1) < 1e-9)
+
+        // External pause position change after resuming resets the paused base time
+        inner.lastTime = 0.65
+        scheduler.setPhaseOffset(0.5) // base = (0.65 - 0.9) mod 1 = 0.75 -> target = (0.75 + 0.5) mod 1 = 0.25
+        await new Promise((r) => setTimeout(r, 0))
+        assert.ok(Math.abs(inner.lastTime - 0.25) < 1e-9)
+    })
+})
