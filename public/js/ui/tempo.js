@@ -191,9 +191,6 @@ class TempoController {
             inner.setLoopDuration(this.barSeconds())
             const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
             this._loopAnchorMs = Number.isFinite(inner._loopStartTime) ? inner._loopStartTime : now
-            this._pausedBaseTime = null
-            this._lastPausedRenderedTime = null
-            this._pendingPausedTime = null
             this._applyPhaseToRenderer({ renderIfPaused: false })
         }
     }

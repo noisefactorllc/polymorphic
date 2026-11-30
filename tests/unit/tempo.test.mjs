@@ -374,3 +374,66 @@ test('rapid paused phase moves preserve base time across async render() calls', 
         assert.ok(Math.abs(inner.lastTime - 0.25) < 1e-9)
     })
 })
+
+test('BPM and divider changes during an in-flight paused async render preserve phase base and pending target', async () => {
+    await withLocalStorage(async () => {
+        const scheduler = phaseSchedulerStub({ bpm: 120, divider: 4 })
+        const dividerListeners = []
+        scheduler.onDividerChange = (cb) => { dividerListeners.push(cb) }
+        const setDivider = (d) => {
+            scheduler.divider = d
+            for (const cb of dividerListeners) cb(d)
+        }
+        const scheduled = []
+        const resolvers = []
+        const inner = {
+            _loopDuration: 8,
+            _loopStartTime: 10_000,
+            get loopDuration() { return this._loopDuration },
+            isRunning: false,
+            lastTime: 0.2,
+            setLoopDuration(d) {
+                this._loopDuration = d
+                this._loopStartTime = 10_000
+            },
+            render(t) {
+                scheduled.push(t)
+                return new Promise((resolve) => {
+                    resolvers.push(() => {
+                        this.lastTime = t
+                        resolve()
+                    })
+                })
+            },
+        }
+        tempoController.init({ tempoBar: { scheduler }, renderer: { inner } })
+
+        // First phase move starts an in-flight async render of 0.45 from base 0.2
+        scheduler.setPhaseOffset(0.25)
+        assert.strictEqual(scheduled.length, 1)
+        assert.ok(Math.abs(scheduled[0] - 0.45) < 1e-9)
+
+        // Interleave BPM and divider changes before the first render resolves
+        scheduler.bpm = 60
+        setDivider(8)
+
+        // Second phase move before resolution must still use base 0.2 -> target 0.7
+        scheduler.setPhaseOffset(0.5)
+        resolvers.shift()()
+        await new Promise((r) => setTimeout(r, 0))
+        assert.strictEqual(scheduled.length, 2)
+        assert.ok(Math.abs(scheduled[1] - 0.7) < 1e-9)
+
+        // Interleave another BPM change while the second render is in flight and a third is queued
+        scheduler.setPhaseOffset(0.9) // base 0.2 + 0.9 => 0.1 queued as pending
+        scheduler.bpm = 90
+        resolvers.shift()()
+        await new Promise((r) => setTimeout(r, 0))
+        assert.strictEqual(scheduled.length, 3)
+        assert.ok(Math.abs(scheduled[2] - 0.1) < 1e-9)
+
+        resolvers.shift()()
+        await new Promise((r) => setTimeout(r, 0))
+        assert.ok(Math.abs(inner.lastTime - 0.1) < 1e-9)
+    })
+})
