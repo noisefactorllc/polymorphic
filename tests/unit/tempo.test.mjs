@@ -204,3 +204,121 @@ test('switching back to manual re-anchors the current tempo', () => {
         assert.strictEqual(scheduler.bpm, 150)
     })
 })
+
+// --- Phase offset -----------------------------------------------------------
+
+function phaseSchedulerStub({ bpm = 120, divider = 4 } = {}) {
+    const s = bpmSchedulerStub({ bpm, divider })
+    s._phaseOffset = 0
+    s._phaseListeners = []
+    Object.defineProperty(s, 'phaseOffset', { get: () => s._phaseOffset })
+    s.onPhaseChange = (cb) => { s._phaseListeners.push(cb) }
+    s.setPhaseOffset = (fraction) => {
+        const n = Number(fraction)
+        if (!Number.isFinite(n)) return
+        s._phaseOffset = Math.max(0, Math.min(1, n))
+        for (const cb of s._phaseListeners) cb(s._phaseOffset, { reset: false })
+    }
+    s.resetPhase = () => {
+        s._phaseOffset = 0
+        for (const cb of s._phaseListeners) cb(0, { reset: true })
+    }
+    return s
+}
+
+function fakeRenderer({ isRunning = true } = {}) {
+    const rendered = []
+    const inner = {
+        _loopDuration: 10,
+        _loopStartTime: 10_000,
+        get loopDuration() { return this._loopDuration },
+        isRunning,
+        lastTime: 0,
+        setLoopDuration(d) {
+            this._loopDuration = d
+            this._loopStartTime = 10_000
+        },
+        render(t) {
+            this.lastTime = t
+            rendered.push(t)
+        },
+        normalizedTimeAt(nowMs) {
+            const elapsedSeconds = (nowMs - this._loopStartTime) / 1000
+            return (elapsedSeconds % this._loopDuration) / this._loopDuration
+        },
+    }
+    return { inner, rendered }
+}
+
+test('phase slider offsets renderer normalized time across 0..1 with endpoint wrap and zero drift', () => {
+    withLocalStorage(() => {
+        const scheduler = phaseSchedulerStub({ bpm: 120, divider: 4 }) // 8s bar
+        const renderer = fakeRenderer({ isRunning: true })
+        tempoController.init({ tempoBar: { scheduler }, renderer })
+
+        // Base time at t = 11_000ms (1s into an 8s loop) -> 0.125
+        const tFixed = 11_000
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.125) < 1e-9)
+
+        scheduler.setPhaseOffset(0.25)
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.375) < 1e-9)
+
+        scheduler.setPhaseOffset(0.5)
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.625) < 1e-9)
+
+        scheduler.setPhaseOffset(0.9)
+        // Wrap past 1.0: (0.125 + 0.9) % 1 === 0.025
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.025) < 1e-9)
+
+        scheduler.setPhaseOffset(1)
+        // Endpoint 1.0 wraps to the exact same phase as 0.0
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.125) < 1e-9)
+
+        // Reversible scrub back to 0 leaves the anchor untouched
+        scheduler.setPhaseOffset(0)
+        assert.strictEqual(renderer.inner._loopStartTime, 10_000)
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(tFixed) - 0.125) < 1e-9)
+    })
+})
+
+test('BPM change preserves the active phase offset on the new loop duration', () => {
+    withLocalStorage(() => {
+        const scheduler = phaseSchedulerStub({ bpm: 120, divider: 4 }) // 8s
+        const renderer = fakeRenderer({ isRunning: true })
+        tempoController.init({ tempoBar: { scheduler }, renderer })
+
+        scheduler.setPhaseOffset(0.5)
+        scheduler.bpm = 60 // 16s bar -> 0.5 phase = 8000ms offset from anchor 10_000
+        assert.strictEqual(renderer.inner.loopDuration, 16)
+        assert.strictEqual(renderer.inner._loopStartTime, 2_000)
+        assert.ok(Math.abs(renderer.inner.normalizedTimeAt(10_000) - 0.5) < 1e-9)
+    })
+})
+
+test('resetPhase zeroes phase and re-anchors loop start, and paused scrub renders immediately', () => {
+    withLocalStorage(() => {
+        const scheduler = phaseSchedulerStub({ bpm: 120, divider: 4 })
+        const renderer = fakeRenderer({ isRunning: false })
+        renderer.inner.lastTime = 0.2
+        tempoController.init({ tempoBar: { scheduler }, renderer })
+        // init() does not invoke render() before a program compiles
+        assert.strictEqual(renderer.rendered.length, 0)
+
+        scheduler.setPhaseOffset(0.5)
+        assert.strictEqual(renderer.rendered.length, 1)
+        assert.ok(Math.abs(renderer.rendered[0] - 0.7) < 1e-9)
+
+        scheduler.setPhaseOffset(0.9)
+        assert.strictEqual(renderer.rendered.length, 2)
+        assert.ok(Math.abs(renderer.rendered[1] - 0.1) < 1e-9)
+
+        scheduler.setPhaseOffset(1)
+        assert.strictEqual(renderer.rendered.length, 3)
+        assert.ok(Math.abs(renderer.rendered[2] - 0.2) < 1e-9)
+
+        scheduler.resetPhase()
+        assert.strictEqual(tempoController.getPhase(), 0)
+        assert.strictEqual(renderer.rendered.length, 4)
+        assert.strictEqual(renderer.rendered[3], 0)
+    })
+})

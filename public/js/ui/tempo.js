@@ -57,6 +57,8 @@ class TempoController {
         this._scheduler = null
         this._renderer = null
         this._source = 'manual'   // 'manual' | 'midi'
+        this._phaseOffset = 0
+        this._loopAnchorMs = null
         this._midiClock = null
         this._midiStatus = 'no-device'
         this._sourceListeners = []
@@ -73,6 +75,8 @@ class TempoController {
         this._scheduler = opts.tempoBar?.scheduler || null
         this._renderer = opts.renderer
         this._source = this._loadSource()
+        this._phaseOffset = this._clampPhase(this._scheduler?.phaseOffset ?? 0)
+        this._loopAnchorMs = null
 
         // Restore the persisted BPM before anything else reads the tempo: the
         // shared component starts its scheduler at the boot default (120) on
@@ -84,16 +88,21 @@ class TempoController {
             if (stored !== null) this._scheduler.bpm = stored
         }
 
-        // Drive the renderer's loopDuration from the scheduler. The component's
-        // own beat clock is independent of the renderer, so we wire timing here:
-        // BPM and divider changes both restretch one bar. BPM changes in manual
-        // mode (edit, tap tempo) are also persisted.
+        // Drive the renderer's loopDuration and phase offset from the
+        // scheduler. The component's own beat clock is independent of the
+        // renderer, so we wire timing here: BPM and divider changes restretch
+        // one bar (preserving the active phase offset), while phase slider /
+        // reset changes offset the loop's normalized time across 0..1. BPM
+        // changes in manual mode (edit, tap tempo) are also persisted.
         this._applyToRenderer()
         this._scheduler?.onChange((bpm) => {
             this._persistBpm(bpm)
             this._applyToRenderer()
         })
         this._scheduler?.onDividerChange(() => this._applyToRenderer())
+        this._scheduler?.onPhaseChange?.((phase, meta) => {
+            this._setPhaseOffset(phase, meta)
+        })
 
         // Re-emit source so subscribers can render the initial state.
         for (const cb of this._sourceListeners) cb(this._source)
@@ -107,6 +116,7 @@ class TempoController {
 
     getBpm() { return this._scheduler ? this._scheduler.bpm : 120 }
     getDivider() { return this._scheduler ? this._scheduler.divider : 4 }
+    getPhase() { return this._phaseOffset }
     getSource() { return this._source }
     getMidiStatus() { return this._midiStatus }
 
@@ -148,10 +158,65 @@ class TempoController {
         this.setSource(this._source === 'manual' ? 'midi' : 'manual')
     }
 
+    _clampPhase(phase) {
+        const n = Number(phase)
+        if (!Number.isFinite(n)) return 0
+        return Math.max(0, Math.min(1, n))
+    }
+
+    _wrappedPhase(phase) {
+        const clamped = this._clampPhase(phase)
+        return clamped === 1 ? 0 : clamped
+    }
+
+    _setPhaseOffset(phase, meta = {}) {
+        const n = Number(phase)
+        if (!Number.isFinite(n)) return
+        const prevWrapped = this._wrappedPhase(this._phaseOffset)
+        this._phaseOffset = Math.max(0, Math.min(1, n))
+        this._applyPhaseToRenderer({ reset: Boolean(meta?.reset), prevWrapped, renderIfPaused: true })
+    }
+
     _applyToRenderer() {
         const inner = this._renderer?.inner
         if (inner?.setLoopDuration) {
             inner.setLoopDuration(this.barSeconds())
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+            this._loopAnchorMs = Number.isFinite(inner._loopStartTime) ? inner._loopStartTime : now
+            this._applyPhaseToRenderer({ renderIfPaused: false })
+        }
+    }
+
+    _applyPhaseToRenderer({ reset = false, prevWrapped = null, renderIfPaused = false } = {}) {
+        const inner = this._renderer?.inner
+        if (!inner) return
+        const duration = Number.isFinite(inner.loopDuration) && inner.loopDuration > 0
+            ? inner.loopDuration
+            : this.barSeconds()
+        if (!Number.isFinite(duration) || duration <= 0) return
+
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (reset || !Number.isFinite(this._loopAnchorMs)) {
+            this._loopAnchorMs = !reset && Number.isFinite(inner._loopStartTime)
+                ? inner._loopStartTime
+                : now
+        }
+
+        const nextWrapped = this._wrappedPhase(this._phaseOffset)
+        inner._loopStartTime = this._loopAnchorMs - (nextWrapped * duration * 1000)
+
+        if (renderIfPaused && inner.isRunning === false && typeof inner.render === 'function') {
+            let targetTime
+            if (reset) {
+                targetTime = 0
+            } else if (prevWrapped !== null && Number.isFinite(inner.lastTime)) {
+                const baseTime = ((inner.lastTime - prevWrapped) % 1 + 1) % 1
+                targetTime = (baseTime + nextWrapped) % 1
+            } else {
+                const elapsed = Math.max(0, (now - inner._loopStartTime) / 1000)
+                targetTime = (elapsed % duration) / duration
+            }
+            inner.render(targetTime)
         }
     }
 
@@ -194,7 +259,7 @@ class TempoController {
         const inner = this._renderer?.inner
         if (!inner) return
         if (kind === 'start') {
-            inner.setLoopDuration?.(this.barSeconds())
+            this._applyToRenderer()
             if (!inner.isRunning) inner.start?.()
         } else if (kind === 'continue') {
             if (!inner.isRunning) inner.start?.()

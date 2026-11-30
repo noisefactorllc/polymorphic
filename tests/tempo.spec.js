@@ -185,3 +185,151 @@ test('scheduler computes BPM from tap intervals (deterministic timestamps)', asy
   })
   expect(bpm).toBeCloseTo(120, 1)
 })
+
+test('phase slider offsets time across 0..1 and shifts rendered pixels on curated visualize:UQMtLA', async ({ page }) => {
+  await page.goto('/?curated=visualize%3AUQMtLA')
+  await waitForApp(page)
+  await page.waitForFunction(() => (window.__poly?.renderer?.inner?._frameCount || 0) >= 2, null, { timeout: 30000 })
+
+  const result = await page.evaluate(async () => {
+    const bar = document.getElementById('tempo-bar')
+    const inner = window.__poly.renderer.inner
+    const canvas = window.__poly.renderer.canvas
+    const sliderHost = bar.querySelector('.tempo-bar__phase-slider')
+    const range = sliderHost.querySelector('input.slider')
+
+    // Keep the running loop paused while sampling the exact _renderLoop clock
+    // formula at a fixed timestamp tFixed across real slider inputs.
+    inner.stop()
+    bar.scheduler.bpm = 120
+    bar.scheduler.divider = 4 // 8s bar
+    const anchorStart = inner._loopStartTime
+    const duration = inner.loopDuration
+    const tFixed = anchorStart + 1000 // base normalizedTime = 1 / 8 = 0.125
+
+    const drivePhase = async (value) => {
+      range.value = String(value)
+      range.dispatchEvent(new Event('input', { bubbles: true }))
+      const elapsed = (tFixed - inner._loopStartTime) / 1000
+      const normalizedTime = (elapsed % duration) / duration
+      await inner.render(normalizedTime)
+      return {
+        sliderValue: Number(sliderHost.value),
+        barPhase: bar.phase,
+        normalizedTime,
+        loopStartDeltaMs: Math.round(anchorStart - inner._loopStartTime),
+        png: canvas.toDataURL('image/png'),
+      }
+    }
+
+    const p0 = await drivePhase(0)
+    const p25 = await drivePhase(0.25)
+    const p50 = await drivePhase(0.5)
+    const p75 = await drivePhase(0.75)
+    const p90 = await drivePhase(0.9)
+    const p100 = await drivePhase(1)
+
+    const beforeResetStart = inner._loopStartTime
+    bar.querySelector('.tempo-bar__reset').click()
+    const afterReset = {
+      sliderValue: Number(sliderHost.value),
+      barPhase: bar.phase,
+      reanchored: inner._loopStartTime >= beforeResetStart,
+    }
+
+    return {
+      dslIncludesOsc: (window.__poly.renderer._currentDsl || '').includes('osc(type: oscKind.saw)'),
+      p0: { sliderValue: p0.sliderValue, barPhase: p0.barPhase, normalizedTime: p0.normalizedTime, loopStartDeltaMs: p0.loopStartDeltaMs },
+      p25: { sliderValue: p25.sliderValue, barPhase: p25.barPhase, normalizedTime: p25.normalizedTime, loopStartDeltaMs: p25.loopStartDeltaMs, sameAsP0: p25.png === p0.png },
+      p50: { sliderValue: p50.sliderValue, barPhase: p50.barPhase, normalizedTime: p50.normalizedTime, loopStartDeltaMs: p50.loopStartDeltaMs, sameAsP0: p50.png === p0.png, sameAsP25: p50.png === p25.png },
+      p75: { sliderValue: p75.sliderValue, barPhase: p75.barPhase, normalizedTime: p75.normalizedTime, loopStartDeltaMs: p75.loopStartDeltaMs, sameAsP0: p75.png === p0.png },
+      p90: { sliderValue: p90.sliderValue, barPhase: p90.barPhase, normalizedTime: p90.normalizedTime, loopStartDeltaMs: p90.loopStartDeltaMs, sameAsP0: p90.png === p0.png },
+      p100: { sliderValue: p100.sliderValue, barPhase: p100.barPhase, normalizedTime: p100.normalizedTime, loopStartDeltaMs: p100.loopStartDeltaMs },
+      afterReset,
+    }
+  })
+
+  expect(result.dslIncludesOsc).toBe(true)
+  expect(result.p0).toMatchObject({ sliderValue: 0, barPhase: 0, loopStartDeltaMs: 0 })
+  expect(result.p0.normalizedTime).toBeCloseTo(0.125, 5)
+  expect(result.p25.normalizedTime).toBeCloseTo(0.375, 5)
+  expect(result.p25.loopStartDeltaMs).toBe(2000)
+  expect(result.p50.normalizedTime).toBeCloseTo(0.625, 5)
+  expect(result.p50.loopStartDeltaMs).toBe(4000)
+  expect(result.p75.normalizedTime).toBeCloseTo(0.875, 5)
+  expect(result.p75.loopStartDeltaMs).toBe(6000)
+  expect(result.p90.normalizedTime).toBeCloseTo(0.025, 5)
+  expect(result.p90.loopStartDeltaMs).toBe(7200)
+  expect(result.p100).toMatchObject({ sliderValue: 1, barPhase: 1, loopStartDeltaMs: 0 })
+  expect(result.p100.normalizedTime).toBeCloseTo(0.125, 5)
+  expect(result.p25.sameAsP0).toBe(false)
+  expect(result.p50.sameAsP0).toBe(false)
+  expect(result.p50.sameAsP25).toBe(false)
+  expect(result.p75.sameAsP0).toBe(false)
+  expect(result.p90.sameAsP0).toBe(false)
+  expect(result.afterReset).toEqual({ sliderValue: 0, barPhase: 0, reanchored: true })
+})
+
+test('phase slider produces distinct rendered pixels across 0..1 and identical pixels at 0 and 1 wrap', async ({ page }) => {
+  const STATELESS_OSC_DSL = [
+    'search synth, filter',
+    '',
+    'let sweep = osc(type: oscKind.saw, min: 0, max: 360)',
+    'perlin(scale: 40, octaves: 2)',
+    '  .adjust(mode: hsv, rotation: sweep, hueRange: 100)',
+    '  .write(o0)',
+    '',
+    'render(o0)',
+  ].join('\n')
+  await page.goto(`/?dsl=${encodeURIComponent(STATELESS_OSC_DSL)}`)
+  await waitForApp(page)
+  await page.waitForFunction(() => (window.__poly?.renderer?.inner?._frameCount || 0) >= 2, null, { timeout: 30000 })
+
+  const res = await page.evaluate(async () => {
+    const bar = document.getElementById('tempo-bar')
+    const inner = window.__poly.renderer.inner
+    const canvas = window.__poly.renderer.canvas
+    const range = bar.querySelector('.tempo-bar__phase-slider input.slider')
+
+    // Pause at a deterministic base frame (t = 0.2) and scrub the real slider;
+    // paused scrubbing renders immediately on each input event without calling render() manually.
+    inner.stop()
+    await inner.render(0.2)
+
+    const scrub = (v) => {
+      range.value = String(v)
+      range.dispatchEvent(new Event('input', { bubbles: true }))
+      return { lastTime: inner.lastTime, png: canvas.toDataURL('image/png') }
+    }
+
+    const p0 = scrub(0)
+    const p25 = scrub(0.25)
+    const p50 = scrub(0.5)
+    const p75 = scrub(0.75)
+    const p90 = scrub(0.9)
+    const p100 = scrub(1)
+
+    return {
+      times: [p0.lastTime, p25.lastTime, p50.lastTime, p75.lastTime, p90.lastTime, p100.lastTime],
+      p25DiffersFromP0: p25.png !== p0.png,
+      p50DiffersFromP0: p50.png !== p0.png,
+      p50DiffersFromP25: p50.png !== p25.png,
+      p75DiffersFromP50: p75.png !== p50.png,
+      p90DiffersFromP0: p90.png !== p0.png,
+      p100MatchesP0: p100.png === p0.png,
+    }
+  })
+
+  expect(res.times[0]).toBeCloseTo(0.2, 5)
+  expect(res.times[1]).toBeCloseTo(0.45, 5)
+  expect(res.times[2]).toBeCloseTo(0.7, 5)
+  expect(res.times[3]).toBeCloseTo(0.95, 5)
+  expect(res.times[4]).toBeCloseTo(0.1, 5)
+  expect(res.times[5]).toBeCloseTo(0.2, 5)
+  expect(res.p25DiffersFromP0).toBe(true)
+  expect(res.p50DiffersFromP0).toBe(true)
+  expect(res.p50DiffersFromP25).toBe(true)
+  expect(res.p75DiffersFromP50).toBe(true)
+  expect(res.p90DiffersFromP0).toBe(true)
+  expect(res.p100MatchesP0).toBe(true)
+})
