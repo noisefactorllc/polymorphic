@@ -126,3 +126,71 @@ test('Sync audio holds 120 ms before playback and reserves 60 ms of burst headro
         assert.ok(capacity <= 65536)
     }
 })
+
+test('a failed read marks the selected source disconnected and stops capture', async () => {
+    const credentials = createSyncCredentialStore()
+    credentials.publish('grant')
+    const inventory = [
+        { id: 'interface', name: 'Studio interface', channelCount: 2, sampleRate: 48000 },
+        { id: 'mic', name: 'Room mic', channelCount: 1, sampleRate: 48000 }
+    ]
+    const reads = []
+    class Client {
+        static instances = []
+        constructor({ token } = {}) { this.token = token; this.closes = 0; Client.instances.push(this) }
+        async pair() { return { token: 'grant' } }
+        async connect() { return welcome }
+        async listAudioSources() { return inventory }
+        async openAudioSource() { return { sampleRate: 48000, channelCount: 2 } }
+        readAudioSource(id) {
+            reads.push(id)
+            if (reads.length === 1) {
+                return Promise.resolve({
+                    channelCount: 2, sampleRate: 48000, frameCount: 128,
+                    firstFrame: 0n, droppedFrames: 0, planes: [{ buffer: new ArrayBuffer(64) }]
+                })
+            }
+            return Promise.reject(new Error('selected device lost'))
+        }
+        close() { this.closes++ }
+    }
+    const originals = { context: globalThis.AudioContext, node: globalThis.AudioWorkletNode }
+    const posted = []
+    globalThis.AudioContext = class {
+        constructor({ sampleRate }) {
+            this.sampleRate = sampleRate
+            this.state = 'running'
+            this.destination = {}
+            this.audioWorklet = { addModule: async () => {} }
+        }
+        createGain() { return { gain: { value: 0 }, connect(target) { return target }, disconnect() {} } }
+        async resume() {}
+        async close() { this.closed = true }
+    }
+    globalThis.AudioWorkletNode = class {
+        constructor() { this.port = { postMessage: (...args) => posted.push(args) } }
+        connect(target) { return target }
+        disconnect() {}
+    }
+    try {
+        const audio = createSyncAudioInput({ Client, credentialStore: credentials })
+        await audio.connectSyncAudio()
+        assert.deepEqual(audio.getSyncAudioDevices().map(device => device.connected), [true, true])
+        const failures = []
+        const handle = await audio.openSyncAudioSource('sync-audio:interface', error => failures.push(error))
+        await new Promise(resolve => setImmediate(resolve))
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(reads, ['interface', 'interface'], 'capture stops at the failed read')
+        assert.equal(failures.length, 1)
+        assert.equal(failures[0].message, 'selected device lost')
+        const devices = audio.getSyncAudioDevices()
+        assert.equal(devices[0].connected, false, 'only the selected source is marked disconnected')
+        assert.equal(devices[1].connected, true)
+        assert.equal(Client.instances[1].closes, 1, 'the failed read closes the capture connection')
+        assert.equal(handle.context.closed, true, 'the capture graph is torn down')
+        assert.equal(posted.length, 1, 'only the packet read before the failure reaches the worklet')
+    } finally {
+        globalThis.AudioContext = originals.context
+        globalThis.AudioWorkletNode = originals.node
+    }
+})
