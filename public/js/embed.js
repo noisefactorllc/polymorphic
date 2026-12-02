@@ -3144,8 +3144,12 @@ function setupCommandPalette() {
         },
         openGallery: () => gallery.open(),
         shuffleExample: async () => {
-            const ex = await pickRandomExample()
-            if (ex) loadGalleryExample(ex, 'shuffle')
+            try {
+                const ex = await pickRandomExample()
+                if (ex) loadGalleryExample(ex, 'shuffle')
+            } catch (err) {
+                console.warn('[Polymorphic] Shuffle example failed:', err)
+            }
         },
         snapshotBack: () => snapshotBack(),
         snapshotForward: () => snapshotForward(),

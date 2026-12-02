@@ -282,8 +282,8 @@ export class ImportFromUrlDialog {
                         You can paste the full URL or just the short code.
                     </p>
                     <div class="import-url-input-group">
-                        <label class="import-url-label">sharing url or code</label>
-                        <input type="text" class="import-url-input" placeholder="https://sharing.noisedeck.app/s/..." autocomplete="off">
+                        <label class="import-url-label" for="import-url-input">sharing url or code</label>
+                        <input type="text" id="import-url-input" class="import-url-input" placeholder="https://sharing.noisedeck.app/s/..." autocomplete="off">
                     </div>
                     <div class="import-url-info"></div>
                     <div class="import-url-error"></div>

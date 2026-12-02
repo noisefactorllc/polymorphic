@@ -389,18 +389,15 @@ let cachedBlasterFetchedAt = 0
 const BLASTER_CACHE_MS = 60_000  // refetch on re-open if older than 1 minute
 
 /**
- * Load examples.json (cached after first call).
+ * Load examples.json (cached after a successful fetch; failures are not cached).
  */
 export async function loadExamples() {
     if (cachedExamples) return cachedExamples
-    try {
-        const res = await fetch('/data/examples.json', { cache: 'no-store' })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        cachedExamples = await res.json()
-    } catch (err) {
-        console.warn('[Gallery] Failed to load examples.json:', err)
-        cachedExamples = []
-    }
+    const res = await fetch('/data/examples.json', { cache: 'no-store' })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    if (!Array.isArray(data)) throw new Error('Invalid examples roster')
+    cachedExamples = data
     return cachedExamples
 }
 
@@ -875,7 +872,14 @@ class Gallery {
 
     async _renderCurated(body) {
         body.innerHTML = `<div class="gallery-loading">Loading…</div>`
-        const examples = await loadExamples()
+        let examples
+        try {
+            examples = await loadExamples()
+        } catch (err) {
+            console.warn('[Gallery] Failed to load examples.json:', err)
+            body.innerHTML = `<div class="gallery-error">Couldn't load curated examples. Try again in a moment.</div>`
+            return
+        }
         if (!examples.length) {
             body.innerHTML = `<div class="gallery-empty">No curated examples found.</div>`
             return

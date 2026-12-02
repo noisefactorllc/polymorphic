@@ -320,3 +320,46 @@ test('gallery keyboard: Noisedeck cards load their actual programs with Enter an
     await routeKeyboardGallery(page)
     await expectKeyboardGalleryLoads(page, expect, 'noisedeck-examples', keyboardNoisedeck)
 })
+
+test('a failed roster fetch reports an error instead of an empty roster', async ({ page }) => {
+    let requests = 0
+    await page.route('**/data/examples.json', route => {
+        requests += 1
+        return route.fulfill({ status: 503, body: 'Service Unavailable' })
+    })
+    await boot(page)
+    await page.evaluate(() => window.__poly.gallery.open())
+    await expect(page.locator('.gallery-error')).toBeVisible()
+    await expect(page.locator('.gallery-empty')).toHaveCount(0)
+    await expect(page.locator('.gallery-body')).not.toContainText('No curated examples found.')
+    expect(requests).toBe(1)
+    await page.evaluate(() => window.__poly.gallery.close())
+})
+
+test('the curated tab recovers after a failed roster fetch', async ({ page }) => {
+    const sample = examples[0]
+    let requests = 0
+    let failNext = true
+    await page.route('**/data/examples.json', route => {
+        requests += 1
+        if (failNext) {
+            return route.fulfill({ status: 503, body: 'Service Unavailable' })
+        }
+        return route.fulfill({ json: [sample] })
+    })
+    await boot(page, '/')
+    expect(requests).toBe(1)
+
+    await page.evaluate(() => window.__poly.gallery.open())
+    await expect(page.locator('.gallery-error')).toBeVisible()
+    expect(requests).toBe(2)
+    await page.evaluate(() => window.__poly.gallery.close())
+
+    failNext = false
+    await page.evaluate(() => window.__poly.gallery.open())
+    await expect(page.locator('.gallery-card')).toHaveCount(1)
+    await expect(page.locator('.gallery-card-title').first()).toHaveText(sample.title)
+    await expect(page.locator('.gallery-error')).toHaveCount(0)
+    expect(requests).toBe(3)
+    await page.evaluate(() => window.__poly.gallery.close())
+})
