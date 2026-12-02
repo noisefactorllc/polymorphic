@@ -48,7 +48,7 @@ if (process.platform === 'linux' && !systemIcd && !operatorIcd) {
 const softwareVulkan = operatorIcd || Boolean(bundledIcd)
 const baseArgs = process.platform === 'darwin'
   ? ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist']
-  : ['--enable-unsafe-swiftshader']
+  : ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage']
 // Specs that need a WebGPU adapter.
 const WEBGPU_SPECS = /(sync-native-webgpu|agent-webgpu)\.spec\.js/
 const vulkanArgs = process.platform === 'darwin'
