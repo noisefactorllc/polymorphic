@@ -162,7 +162,9 @@ test('a cancelled overlay trace stops uploading after the swap is accepted', asy
 
   // Swap to a program with no overlay while the fibers trace is in flight.
   // The hot reload settles, the swap compiles and is accepted, and the old
-  // trace's promise resolves cancelled.
+  // trace's promise resolves cancelled. Acceptance is the current pipeline's
+  // compiled source: the running state alone also holds during the old
+  // program, so it cannot prove the swap happened.
   await page.evaluate((next) => {
     const editor = document.getElementById('dsl-editor')
     const textarea = editor?.getTextarea?.()
@@ -178,7 +180,12 @@ test('a cancelled overlay trace stops uploading after the swap is accepted', asy
     }
   }, SOLID_PROGRAM)
   await page.waitForFunction(
-    () => window.__poly?.renderer?.isRunning === true,
+    () => {
+      const pipeline = window.__poly?.renderer?.canvasRenderer?._pipeline
+      const source = pipeline?.graph?.source ?? ''
+      return window.__poly?.renderer?.isRunning === true &&
+        source.includes('solid(color: #000000)') && !source.includes('fibers')
+    },
     null,
     { timeout: 45000 }
   )
