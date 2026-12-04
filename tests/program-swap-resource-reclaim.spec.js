@@ -12,6 +12,43 @@ const EFFECTS = ['solid', 'perlin', 'julia', 'gradient', 'shape', 'osc2d', 'cell
 // accepted program running instead of swapping to a broken candidate.
 const BROKEN = 'search synth\nsolid(color: [1, 0, 0'
 const ENGINE_URL = 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js'
+const META_URL = 'https://shaders.noisedeck.app/1/deployment-meta.json'
+// The declared source range's reclamation code first shipped in v1.5.40, so
+// the served engine must state at least that version and carry the fix's
+// markers. The run logs the exact version and commit it executed against.
+const MIN_ENGINE_VERSION = 1_005_040
+const FIX_MARKERS = [
+  'pruneReplacedResources',
+  'pruneUnreferencedPrograms',
+  'Recompilation rollback failed',
+]
+
+/**
+ * Fetch the served engine, prove it carries the declared source range's
+ * reclamation code, log the exact artifact identity, and route the page's
+ * engine load to those verified bytes. Every run of this spec therefore
+ * executes against one identified engine build.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} [append=''] - Probe code appended to the verified engine bytes
+ * @returns {Promise<string>} The verified engine source text
+ */
+async function servedEngine(page, append = '') {
+  const meta = await (await fetch(META_URL)).json()
+  const engine = await fetchEngine()
+  for (const marker of FIX_MARKERS) {
+    expect(engine.includes(marker), `the served engine must carry the declared fix: ${marker}`).toBe(true)
+  }
+  const parts = String(meta.version ?? '').split('.').map(Number)
+  const stated = parts[0] * 1_000_000 + parts[1] * 1_000 + (parts[2] || 0)
+  expect(
+    stated,
+    `the served engine must state at least v1.5.40, got ${meta.version}`
+  ).toBeGreaterThanOrEqual(MIN_ENGINE_VERSION)
+  console.log(`ENGINE ${JSON.stringify({ version: meta.version, git_hash: meta.git_hash })}`)
+  await page.route('**/noisemaker-shaders-core.esm.js', route =>
+    route.fulfill({ status: 200, contentType: 'application/javascript', body: engine + append }))
+  return engine
+}
 
 // Probe appended to the served engine: it records every recreateTextures
 // call, and it arms an allocation failure that fires at the lifecycle step of
@@ -77,6 +114,7 @@ async function counts(page) {
 }
 
 test('distinct recompiles keep the GPU footprint flat', async ({ page }) => {
+  await servedEngine(page)
   await boot(page)
 
   // The recompiles must run on the one accepted pipeline. A compile that
@@ -107,6 +145,7 @@ test('distinct recompiles keep the GPU footprint flat', async ({ page }) => {
 })
 
 test('a refused compile keeps the accepted program running', async ({ page }) => {
+  await servedEngine(page)
   await boot(page)
 
   await page.evaluate(() => {
@@ -128,9 +167,7 @@ test('a refused compile keeps the accepted program running', async ({ page }) =>
 })
 
 test('a refusal during resource rebuilding keeps the accepted graph intact', async ({ page }) => {
-  const engine = await fetchEngine()
-  await page.route('**/noisemaker-shaders-core.esm.js', route =>
-    route.fulfill({ status: 200, contentType: 'application/javascript', body: engine + ROLLBACK_PROBE }))
+  await servedEngine(page, ROLLBACK_PROBE)
   await boot(page)
 
   // The candidate declares its own particle textures, so its rebuild
