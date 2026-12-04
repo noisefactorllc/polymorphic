@@ -11,6 +11,40 @@ const EFFECTS = ['solid', 'perlin', 'julia', 'gradient', 'shape', 'osc2d', 'cell
 // A malformed program: the parser refuses it, so the engine must keep the
 // accepted program running instead of swapping to a broken candidate.
 const BROKEN = 'search synth\nsolid(color: [1, 0, 0'
+const ENGINE_URL = 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js'
+
+// Probe appended to the served engine: it arms an allocation failure that
+// only fires while a non-accepted graph is being rebuilt, and records every
+// recreateTextures call. The refusal therefore hits the engine's candidate
+// rebuild inside swapGraph(), while the rollback's own rebuild of the
+// accepted graph still runs.
+const ROLLBACK_PROBE = `
+;window.__rollbackProbe = { events: [], armed: false, acceptedGraph: null }
+;const __polyRecreateTextures = Pipeline.prototype.recreateTextures
+;Pipeline.prototype.recreateTextures = function (...args) {
+  const accepted = this.graph === window.__rollbackProbe.acceptedGraph
+  if (window.__rollbackProbe.armed && !accepted) {
+    window.__rollbackProbe.events.push('refuse')
+    throw new Error('injected allocation failure')
+  }
+  if (window.__rollbackProbe.armed) window.__rollbackProbe.events.push('restore-accepted')
+  return __polyRecreateTextures.apply(this, args)
+}`
+
+async function fetchEngine() {
+  let lastError
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(ENGINE_URL)
+      if (response.ok) return await response.text()
+      lastError = new Error(`Engine fetch failed: ${response.status}`)
+    } catch (error) {
+      lastError = error
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  }
+  throw lastError
+}
 
 function program(effect) {
   if (effect === 'solid') return 'search synth\nsolid(color: [1, 0, 0]).write(o0)\nrender(o0)'
@@ -85,4 +119,46 @@ test('a refused compile keeps the accepted program running', async ({ page }) =>
   const after = await counts(page)
   expect(after.textures).toBeLessThanOrEqual(before.textures + 2)
   expect(after.programs).toBeLessThanOrEqual(before.programs + 1)
+})
+
+test('a refusal during resource rebuilding keeps the accepted graph intact', async ({ page }) => {
+  const engine = await fetchEngine()
+  await page.route('**/noisemaker-shaders-core.esm.js', route =>
+    route.fulfill({ status: 200, contentType: 'application/javascript', body: engine + ROLLBACK_PROBE }))
+  await boot(page)
+
+  await page.evaluate(() => {
+    const pipeline = window.__poly.renderer.canvasRenderer._pipeline
+    window.__rollbackProbe.acceptedGraph = pipeline.graph
+    window.__rollbackSnapshot = {
+      pipeline,
+      textures: pipeline.backend.textures.size,
+      programs: pipeline.backend.programs.size,
+    }
+    window.__rollbackProbe.armed = true
+  })
+
+  const result = await page.evaluate(source => window.__poly.renderer.compile(source), program('perlin'))
+  expect(result.success).toBe(false)
+  await page.evaluate(() => { window.__rollbackProbe.armed = false })
+
+  // The accepted pipeline stays installed and keeps rendering: the refused
+  // candidate never displaced it.
+  expect(await page.evaluate(() => window.__poly.renderer.isRunning)).toBe(true)
+  expect(await page.evaluate(() =>
+    window.__rollbackSnapshot.pipeline === window.__poly.renderer.canvasRenderer._pipeline)).toBe(true)
+
+  // The refusal hit the candidate rebuild, and the engine rebuilt the
+  // accepted graph's resources afterwards — the rollback the swap refusal
+  // must run before the accepted pipeline keeps rendering.
+  const events = await page.evaluate(() => window.__rollbackProbe.events)
+  const firstRefuse = events.indexOf('refuse')
+  expect(firstRefuse).toBeGreaterThanOrEqual(0)
+  expect(events.indexOf('restore-accepted')).toBeGreaterThan(firstRefuse)
+
+  // The accepted graph holds no stranded candidate resources.
+  const { textures, programs } = await counts(page)
+  const snapshot = await page.evaluate(() => window.__rollbackSnapshot)
+  expect(textures).toBeLessThanOrEqual(snapshot.textures + 2)
+  expect(programs).toBeLessThanOrEqual(snapshot.programs + 1)
 })
