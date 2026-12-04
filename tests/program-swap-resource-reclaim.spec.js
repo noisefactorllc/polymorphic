@@ -13,22 +13,28 @@ const EFFECTS = ['solid', 'perlin', 'julia', 'gradient', 'shape', 'osc2d', 'cell
 const BROKEN = 'search synth\nsolid(color: [1, 0, 0'
 const ENGINE_URL = 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js'
 
-// Probe appended to the served engine: it arms an allocation failure that
-// only fires while a non-accepted graph is being rebuilt, and records every
-// recreateTextures call. The refusal therefore hits the engine's candidate
-// rebuild inside swapGraph(), while the rollback's own rebuild of the
-// accepted graph still runs.
+// Probe appended to the served engine: it records every recreateTextures
+// call, and it arms an allocation failure that fires at the lifecycle step of
+// a non-accepted graph's rebuild — after that graph's surfaces and textures
+// have already been rebuilt. The refusal therefore lands mid-rebuild with the
+// candidate's allocation in place, which is exactly the state the engine's
+// rollback must undo.
 const ROLLBACK_PROBE = `
 ;window.__rollbackProbe = { events: [], armed: false, acceptedGraph: null }
 ;const __polyRecreateTextures = Pipeline.prototype.recreateTextures
 ;Pipeline.prototype.recreateTextures = function (...args) {
   const accepted = this.graph === window.__rollbackProbe.acceptedGraph
+  window.__rollbackProbe.events.push(accepted ? 'restore-accepted' : 'allocate-candidate')
+  return __polyRecreateTextures.apply(this, args)
+}
+;const __polyInitLifecycle = Pipeline.prototype.initLifecycleEffects
+;Pipeline.prototype.initLifecycleEffects = function (...args) {
+  const accepted = this.graph === window.__rollbackProbe.acceptedGraph
   if (window.__rollbackProbe.armed && !accepted) {
     window.__rollbackProbe.events.push('refuse')
-    throw new Error('injected allocation failure')
+    throw new Error('injected lifecycle failure')
   }
-  if (window.__rollbackProbe.armed) window.__rollbackProbe.events.push('restore-accepted')
-  return __polyRecreateTextures.apply(this, args)
+  return __polyInitLifecycle.apply(this, args)
 }`
 
 async function fetchEngine() {
@@ -127,6 +133,10 @@ test('a refusal during resource rebuilding keeps the accepted graph intact', asy
     route.fulfill({ status: 200, contentType: 'application/javascript', body: engine + ROLLBACK_PROBE }))
   await boot(page)
 
+  // The candidate declares its own particle textures, so its rebuild
+  // allocates texture ids the accepted graph never owns.
+  const candidate = 'search points, synth, render\n\nperlin()\n  .pointsEmit()\n  .life()\n  .pointsRender()\n  .write(o0)\n\nrender(o0)'
+
   await page.evaluate(() => {
     const pipeline = window.__poly.renderer.canvasRenderer._pipeline
     window.__rollbackProbe.acceptedGraph = pipeline.graph
@@ -134,11 +144,12 @@ test('a refusal during resource rebuilding keeps the accepted graph intact', asy
       pipeline,
       textures: pipeline.backend.textures.size,
       programs: pipeline.backend.programs.size,
+      ids: [...pipeline.backend.textures.keys()],
     }
     window.__rollbackProbe.armed = true
   })
 
-  const result = await page.evaluate(source => window.__poly.renderer.compile(source), program('perlin'))
+  const result = await page.evaluate(source => window.__poly.renderer.compile(source), candidate)
   expect(result.success).toBe(false)
   await page.evaluate(() => { window.__rollbackProbe.armed = false })
 
@@ -148,17 +159,23 @@ test('a refusal during resource rebuilding keeps the accepted graph intact', asy
   expect(await page.evaluate(() =>
     window.__rollbackSnapshot.pipeline === window.__poly.renderer.canvasRenderer._pipeline)).toBe(true)
 
-  // The refusal hit the candidate rebuild, and the engine rebuilt the
-  // accepted graph's resources afterwards — the rollback the swap refusal
-  // must run before the accepted pipeline keeps rendering.
+  // The refusal hit the candidate's rebuild after its allocation ran, and the
+  // engine rebuilt the accepted graph's resources afterwards — the rollback
+  // the swap refusal must run before the accepted pipeline keeps rendering.
   const events = await page.evaluate(() => window.__rollbackProbe.events)
   const firstRefuse = events.indexOf('refuse')
   expect(firstRefuse).toBeGreaterThanOrEqual(0)
+  expect(events.slice(0, firstRefuse)).toContain('allocate-candidate')
   expect(events.indexOf('restore-accepted')).toBeGreaterThan(firstRefuse)
 
-  // The accepted graph holds no stranded candidate resources.
-  const { textures, programs } = await counts(page)
+  // The accepted graph's own texture set is intact, and every texture the
+  // refused candidate allocated is gone: the rollback reclaimed it.
+  const ids = await page.evaluate(() => [...window.__poly.renderer.canvasRenderer._pipeline.backend.textures.keys()])
   const snapshot = await page.evaluate(() => window.__rollbackSnapshot)
-  expect(textures).toBeLessThanOrEqual(snapshot.textures + 2)
+  expect(ids.filter(id => !snapshot.ids.includes(id))).toEqual([])
+  expect(snapshot.ids.filter(id => !ids.includes(id))).toEqual([])
+
+  // The compiled program count matches the accepted graph's own too.
+  const { programs } = await counts(page)
   expect(programs).toBeLessThanOrEqual(snapshot.programs + 1)
 })
