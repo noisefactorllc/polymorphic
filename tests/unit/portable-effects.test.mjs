@@ -232,14 +232,17 @@ test('non-function lifecycle hooks in a shared definition are stripped before th
 })
 
 test('the mirrored contract rejects non-function lifecycle hooks without reserving the name', async () => {
-    await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
-        ...loader.portableDefinition(data), func: 'hookRejected', onUpdate: 'nope'
-    }), /Portable effect: onUpdate must be a function/)
-    assert.equal(runtimeEffects.get('user.hookRejected'), undefined)
-    assert.equal(runtimeEffects.get('user/hookRejected'), undefined)
-    assert.equal(starters.has('user.hookRejected'), false)
-    const accepted = await loader.registerPortableEffect({ ...data, func: 'hookRejected' })
-    assert.equal(runtimeEffects.get('user.hookRejected').instance, accepted.instance)
+    for (const [index, hook] of ['onInit', 'onUpdate', 'onDestroy', 'asyncInit'].entries()) {
+        const func = `hookRejected${index}`
+        await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
+            ...loader.portableDefinition(data), func, shaders: data.shaders, [hook]: 'nope'
+        }), new RegExp(`Portable effect: ${hook} must be a function`))
+        assert.equal(runtimeEffects.get(`user.${func}`), undefined, func)
+        assert.equal(runtimeEffects.get(`user/${func}`), undefined, func)
+        assert.equal(starters.has(`user.${func}`), false, func)
+        const accepted = await loader.registerPortableEffect({ ...data, func })
+        assert.equal(runtimeEffects.get(`user.${func}`).instance, accepted.instance)
+    }
 })
 
 test('the mirrored contract checks lifecycle hooks only at the definition level', async () => {
