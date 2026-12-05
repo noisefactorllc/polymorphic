@@ -24,8 +24,7 @@ class CanvasRenderer {
         return runtimeEnums
     }
     // Mirrors the shared CanvasRenderer.registerPortableEffect contract shipped
-    // in noisemaker cb22a05 plus its lifecycle-hook input checks (0c96a71a):
-    // validation, duplicate rejection, starter inference.
+    // in noisemaker cb22a05: validation, duplicate rejection, starter inference.
     async registerPortableEffect(definition) {
         const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
         const fail = message => { throw new Error(`Portable effect: ${message}`) }
