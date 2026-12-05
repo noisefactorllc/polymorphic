@@ -122,19 +122,29 @@ test('native receiver keeps accepting webgpu bytes through a failed recompile', 
     await connectFailedCompileReceiver(page, 'webgpu')
     const registration = await page.evaluate(registerFailingProbe, 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js')
     expect(registration?.registered, JSON.stringify(registration)).toBe(true)
-    const before = await page.evaluate(() => window.nativeFrameChecksums.size)
     await setEditorText(page, FAILING)
     await page.waitForFunction(
         () => document.getElementById('compiler-error')?.classList.contains('visible'),
         null,
         { timeout: 45_000 }
     )
-    // The refused swap must not starve the output: fresh accepted frames
-    // after the failure, then the full acceptance poll with zero rejects and
-    // zero failures.
+    // The editor path fires the recompile about 500 ms after the input event
+    // (scheduleHotReload debounce), and the live output keeps sending the
+    // accepted program's frames until then. The visible compiler error is the
+    // refusal itself, so clear the sent-checksum set here: everything it
+    // collects afterwards is a frame the renderer produced after the refusal.
+    await page.evaluate(() => window.nativeFrameChecksums.clear())
+    // The refused swap must not starve the output: the browser sends frames
+    // after the refusal, the receiver accepts real bytes with zero rejects
+    // and zero failures, and the checksum it accepted last belongs to a
+    // post-refusal frame.
     await expect.poll(async () => page.evaluate(() => window.nativeFrameChecksums.size), { timeout: 15_000 })
-        .toBeGreaterThan(before)
+        .toBeGreaterThan(0)
     await acceptNativeReceiverBytes(page)
+    const fresh = await page.evaluate(() => [...window.nativeFrameChecksums])
+    const stats = await page.evaluate(() => window.nativeReceiverStats)
+    expect(fresh.includes(Number(stats.checksum)),
+        `the receiver's last accepted checksum must be a post-refusal frame: ${stats.checksum} among ${fresh.length} post-refusal frames`).toBe(true)
 })
 // A portable effect can write through a declared storage texture, and a chain
 // can continue past that write. On the broken engine the storage binding
