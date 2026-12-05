@@ -24,7 +24,8 @@ class CanvasRenderer {
         return runtimeEnums
     }
     // Mirrors the shared CanvasRenderer.registerPortableEffect contract shipped
-    // in noisemaker cb22a05: validation, duplicate rejection, starter inference.
+    // in noisemaker cb22a05 plus its lifecycle-hook input checks (0c96a71a):
+    // validation, duplicate rejection, starter inference.
     async registerPortableEffect(definition) {
         const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
         const fail = message => { throw new Error(`Portable effect: ${message}`) }
@@ -47,6 +48,9 @@ class CanvasRenderer {
         }
         if (namespace !== undefined && namespace !== 'user') fail('namespace must be user')
         if (starter !== undefined && typeof starter !== 'boolean') fail('starter must be boolean')
+        for (const field of ['onInit', 'onUpdate', 'onDestroy', 'asyncInit']) {
+            if (definition[field] !== undefined && typeof definition[field] !== 'function') fail(`${field} must be a function`)
+        }
         if (!Array.isArray(passes) || passes.length === 0) fail('passes must be a nonempty array')
         if (!isRecord(shaders)) fail('loaded shaders are required')
         const hasSource = source => typeof source === 'string' && source.trim().length > 0
@@ -215,6 +219,54 @@ test('re-sharing emits all declarative fields without executable lifecycle hooks
     assert.equal('asyncInit' in definition, false)
     assert.equal('onInit' in definition, false)
     assert.equal('shaders' in definition, false)
+})
+
+test('non-function lifecycle hooks in a shared definition are stripped before the engine validates them', async () => {
+    const result = await loader.registerPortableEffect({ ...data, func: 'hookStripped',
+        onInit: 'not-a-function', onUpdate: 7, onDestroy: null, asyncInit: true })
+    assert.ok(result.instance instanceof Effect)
+    assert.equal(result.instance.asyncInit, Effect.prototype.asyncInit)
+    for (const hook of ['onInit', 'onUpdate', 'onDestroy', 'asyncInit']) {
+        assert.equal(Object.hasOwn(result.instance, hook), false, hook)
+    }
+    assert.equal(loader.getLoadedPortableEffects().get('user/hookStripped').onInit, undefined)
+})
+
+test('the mirrored contract rejects non-function lifecycle hooks without reserving the name', async () => {
+    await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
+        ...loader.portableDefinition(data), func: 'hookRejected', onUpdate: 'nope'
+    }), /Portable effect: onUpdate must be a function/)
+    assert.equal(runtimeEffects.get('user.hookRejected'), undefined)
+    assert.equal(runtimeEffects.get('user/hookRejected'), undefined)
+    assert.equal(starters.has('user.hookRejected'), false)
+    const accepted = await loader.registerPortableEffect({ ...data, func: 'hookRejected' })
+    assert.equal(runtimeEffects.get('user.hookRejected').instance, accepted.instance)
+})
+
+test('the mirrored contract checks lifecycle hooks only at the definition level', async () => {
+    const renderer = new CanvasRenderer()
+    renderer._enums = {}
+    renderer._loadedEffects = new Map()
+    const registered = await renderer.registerPortableEffect({
+        ...loader.portableDefinition(data), func: 'hookNested', shaders: data.shaders,
+        passes: [{ program: 'main', inputs: { onInit: 'inputTex' }, outputs: { color: 'outputTex' } }],
+        globals: { onUpdate: { type: 'float', default: 0, min: 0, max: 1 } }
+    })
+    assert.equal(registered.instance.globals.onUpdate.type, 'float')
+    assert.equal(registered.instance.passes[0].inputs.onInit, 'inputTex')
+    assert.equal(runtimeEffects.get('user.hookNested'), registered)
+})
+
+test('the mirrored contract preserves function lifecycle hooks on the instance', async () => {
+    const onInit = () => {}
+    const renderer = new CanvasRenderer()
+    renderer._enums = {}
+    renderer._loadedEffects = new Map()
+    const registered = await renderer.registerPortableEffect({
+        ...loader.portableDefinition(data), func: 'hookFunctions', shaders: data.shaders, onInit
+    })
+    assert.equal(registered.instance.onInit, onInit)
+    assert.equal(runtimeEffects.get('user.hookFunctions'), registered)
 })
 
 test('share modal packages the 3D definition and each shader language for re-sharing', async () => {
