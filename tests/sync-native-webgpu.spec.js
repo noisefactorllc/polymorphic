@@ -4,6 +4,7 @@
 // an earlier spec left behind.
 import { test, expect } from '@playwright/test'
 import { installNativeAudioDaemon, createSetup, createNativeReceiverTest, createNativeReceiverConnect, acceptNativeReceiverBytes, createStorageWriteFixtures } from './syncNativeHarness.js'
+import { ACCEPTED, FAILING, registerFailingProbe, setEditorText } from './failedCompileFixture.js'
 
 const getEndpoint = installNativeAudioDaemon()
 const setup = createSetup(getEndpoint)
@@ -107,6 +108,34 @@ test('native receiver keeps accepting webgpu bytes through a usage-changing reco
     await acceptNativeReceiverBytes(page)
 })
 
+// A failed recompile must not cut the output's byte flow either. The
+// failed-compile context handback keeps the accepted graph presenting (see
+// failed-compile-context-restore-webgpu.spec.js); this leg pins the same
+// documented path end to end through the native receiver: the receiver must
+// keep accepting the accepted program's real rendered bytes after the
+// failing swap is refused through the product's own editor path.
+const failedCompileSetup = (page, fullApp, backend) => createSetup(getEndpoint)(page, fullApp, backend, ACCEPTED)
+const connectFailedCompileReceiver = createNativeReceiverConnect(failedCompileSetup, getEndpoint)
+
+test('native receiver keeps accepting webgpu bytes through a failed recompile', async ({ page }) => {
+    test.slow()
+    await connectFailedCompileReceiver(page, 'webgpu')
+    const registration = await page.evaluate(registerFailingProbe, 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js')
+    expect(registration?.registered, JSON.stringify(registration)).toBe(true)
+    const before = await page.evaluate(() => window.nativeFrameChecksums.size)
+    await setEditorText(page, FAILING)
+    await page.waitForFunction(
+        () => document.getElementById('compiler-error')?.classList.contains('visible'),
+        null,
+        { timeout: 45_000 }
+    )
+    // The refused swap must not starve the output: fresh accepted frames
+    // after the failure, then the full acceptance poll with zero rejects and
+    // zero failures.
+    await expect.poll(async () => page.evaluate(() => window.nativeFrameChecksums.size), { timeout: 15_000 })
+        .toBeGreaterThan(before)
+    await acceptNativeReceiverBytes(page)
+})
 // A portable effect can write through a declared storage texture, and a chain
 // can continue past that write. On the broken engine the storage binding
 // failed ("Storage texture not found") and the output stopped delivering

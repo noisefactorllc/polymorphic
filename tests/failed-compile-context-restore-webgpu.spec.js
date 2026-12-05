@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test, expect } from '@playwright/test'
 import { chromium } from 'playwright'
+import { ACCEPTED, FAILING, ENGINE_URL, META_URL, registerFailingProbe, setEditorText } from './failedCompileFixture.js'
 
 // A failed recompile must not break the accepted program's WebGPU canvas
 // presentation (noisemaker 43bc4f9c..7d566439, failed-compile context
@@ -14,15 +15,9 @@ import { chromium } from 'playwright'
 // The served engine at 43bc4f9c does not yet carry the engine-side restore, so
 // this case also proves the product-level restore works on the engine the page
 // actually loads.
-const ACCEPTED = 'search synth\n\nsolid(color: #ff0000).write(o0)\n\nrender(o0)'
-const FAILING = 'search synth\n\nfailingInitProbe().write(o0)\n\nrender(o0)'
-const ENGINE_URL = 'https://shaders.noisedeck.app/1/noisemaker-shaders-core.esm.js'
-const META_URL = 'https://shaders.noisedeck.app/1/deployment-meta.json'
-
-// WebGPU needs an adapter the default headless flags do not expose, so this
-// file pins the launch arguments the way the config's WebGPU project does:
-// ANGLE Vulkan, with Chromium's bundled SwiftShader ICD on Linux machines
-// without a system Vulkan driver.
+// The documented failed-compile path (ACCEPTED/FAILING programs, the probe
+// effect and the editor driver) lives in ./failedCompileFixture.js, shared
+// with the native receiver leg that pins the same path end to end.
 const WEBGPU_ARGS = process.platform === 'darwin'
   ? ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu']
   : ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-gpu-sandbox']
@@ -41,66 +36,6 @@ test.use({
     env: BUNDLED_ICD ? { ...process.env, VK_ICD_FILENAMES: BUNDLED_ICD } : process.env,
   },
 })
-
-// Probe registered into the page against the same engine module instance the
-// app loaded: a synth effect whose synchronous asyncInit throw refuses the
-// candidate swap and then throws again inside the replacement pipeline's init,
-// after that replacement has already reconfigured the canvas context. This is
-// the documented failed-compile path.
-async function registerFailingProbe(engineUrl) {
-  const engine = await import(engineUrl)
-  class FailingInitProbe extends engine.Effect {
-    constructor() {
-      super({
-        name: 'Failing Init Probe',
-        namespace: 'synth',
-        func: 'failingInitProbe',
-        tags: ['noise'],
-        description: 'Throws inside asyncInit, twice per failed recompile',
-        shaders: {
-          failingInitProbeFrag: {
-            glsl: '#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(0.0, 1.0, 0.0, 1.0); }',
-            wgsl: '@fragment\nfn main() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }'
-          }
-        },
-        passes: [
-          {
-            name: 'main',
-            program: 'failingInitProbeFrag',
-            inputs: {},
-            outputs: { color: 'outputTex' }
-          }
-        ]
-      })
-    }
-    asyncInit() {
-      throw new Error('simulated init hook failure')
-    }
-  }
-  const probe = new FailingInitProbe()
-  engine.registerEffect('failingInitProbe', probe)
-  engine.registerEffect('synth.failingInitProbe', probe)
-  engine.registerOp('synth.failingInitProbe', { name: 'failingInitProbe', args: [] })
-  engine.registerStarterOps(['synth.failingInitProbe'])
-  return { registered: Boolean(engine.getEffect('failingInitProbe')) }
-}
-
-async function setEditorText(page, text) {
-  await page.evaluate((next) => {
-    const editor = document.getElementById('dsl-editor')
-    const textarea = editor?.getTextarea?.()
-    if (textarea) {
-      textarea.focus()
-      textarea.value = next
-      textarea.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
-      return
-    }
-    if (editor) {
-      editor.value = next
-      editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
-    }
-  }, text)
-}
 
 /** The center pixel of the presented canvas, as [r, g, b]. drawImage from a
  * WebGPU canvas reads back blank on SwiftShader, so this encodes the canvas
