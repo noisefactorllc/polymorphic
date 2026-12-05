@@ -272,15 +272,43 @@ export class PolymorphicRenderer {
             return { success: true }
         } catch (err) {
             console.error('Compilation error:', err)
-            
+            this._restoreWebgpuCanvasContext()
+
             let errorMessage = 'Unknown compilation error'
             if (typeof err === 'string') {
                 errorMessage = err
             } else if (err && typeof err === 'object') {
                 errorMessage = err.detail || err.message || (err instanceof Error ? err.toString() : null) || err.error || JSON.stringify(err)
             }
-            
+
             return { success: false, error: errorMessage }
+        }
+    }
+
+    /**
+     * Hand the WebGPU canvas context back to the accepted pipeline after a
+     * failed compile. A replacement backend requests its own device and
+     * reconfigures the canvas' shared context before its init can fail. If the
+     * replacement does not take over, the retained accepted graph cannot
+     * present: the swapchain textures belong to another device, so the canvas
+     * goes blank and every later render emits uncaptured validation errors.
+     * Reconfiguring with the accepted device restores its presentation. It
+     * mirrors the engine's own restore on the same path, and configuring an
+     * already-owning device changes nothing.
+     */
+    _restoreWebgpuCanvasContext() {
+        const backend = this._renderer?._pipeline?.backend
+        if (!backend?.device || !backend?.context) return
+        if (typeof navigator === 'undefined' || !navigator.gpu) return
+        try {
+            backend.context.configure({
+                device: backend.device,
+                format: navigator.gpu.getPreferredCanvasFormat(),
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+                alphaMode: 'premultiplied'
+            })
+        } catch (contextError) {
+            console.warn('Failed to restore WebGPU canvas context', contextError)
         }
     }
 
