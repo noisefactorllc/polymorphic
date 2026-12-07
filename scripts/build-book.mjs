@@ -384,7 +384,7 @@ ${chapters.map(c => `            <a class="book-chapter-nav__link" href="#${esc(
 ${sections}
 
                 <div class="book-colophon">
-                    <p><a href="/">Polymorphic</a> · <a href="https://noisemaker.app">Noisemaker</a> · <a href="https://noisefactor.io">Noise Factor</a></p>
+                    <p><a href="/">Polymorphic</a> · <a href="https://noisemaker.graphics">Noisemaker</a> · <a href="https://noisefactor.io">Noise Factor</a></p>
                 </div>
             </main>
         </div>

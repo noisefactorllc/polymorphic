@@ -59,7 +59,7 @@ test('llms.txt describes the Seance route before the browser routes', async () =
     assert.ok(at('## Control Polymorphic in a browser you drive') < at('1. WebMCP'))
     assert.ok(at('1. WebMCP') < at('2. Page JavaScript'))
     assert.ok(!llms.includes('agent=1'), 'the page has no command form')
-    assert.ok(llms.includes('https://noisemaker.app/llms-full.txt'))
+    assert.ok(llms.includes('https://noisemaker.graphics/llms-full.txt'))
     assert.doesNotMatch(llms, /[\u2013\u2014]/, 'no em or en dashes')
 })
 

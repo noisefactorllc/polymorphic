@@ -166,7 +166,7 @@ repository for:
 
 ## Credits
 
-Built on [Noisemaker](https://noisemaker.app) shader technology by
+Built on [Noisemaker](https://noisemaker.graphics) shader technology by
 [Noise Factor](https://noisefactor.io).
 
 The bundled JSZip and Marked libraries retain their own notices in
