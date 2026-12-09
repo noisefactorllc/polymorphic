@@ -31,8 +31,20 @@ class CanvasRenderer {
         if (!isRecord(definition)) fail('expected a definition object')
         const { namespace, passes, shaders, globals, starter } = definition
         const func = definition.func ?? definition.name
-        if (typeof func !== 'string' || !isValidIdentifier(func)) fail('func must be a DSL identifier')
-        if (!parsesAsUserEffectCall(func)) fail(`reserved func ${func}`)
+        // Mirrors the engine's isValidIdentifier: a DSL identifier takes no dollar sign.
+        if (typeof func !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(func)) fail('func must be a DSL identifier')
+        // Mirrors the engine's parsesAsUserEffectCall (noisemaker a78f54eb): a
+        // `search user` program can call func() only when the name is none of
+        // the lexer's reserved keywords, a surface reference (o1, s1, vol2,
+        // ...) or a call the parser turns into another node (osc, midi, audio,
+        // read, read3d, from). The mock has no lexer or parser, so it checks
+        // the documented rejection classes directly.
+        const uncallable = new Set([
+            'let', 'render', 'write', 'write3d', 'true', 'false', 'if', 'elif', 'else',
+            'break', 'continue', 'return', 'search', 'subchain',
+            'osc', 'midi', 'audio', 'read', 'read3d', 'from'
+        ])
+        if (uncallable.has(func) || /^(?:o|s|vol|geo|xyz|vel|rgba|mesh)\d/.test(func)) fail(`reserved func ${func}`)
         const reserved = [...Object.getOwnPropertyNames(Object.prototype), 'prototype']
         if (reserved.includes(func)) fail(`reserved func ${func}`)
         const pending = [definition]
@@ -109,21 +121,6 @@ class CanvasRenderer {
         return effect
     }
 }
-// Mirrors the engine's isValidIdentifier: a DSL identifier takes no dollar sign.
-const isValidIdentifier = name => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)
-// Mirrors the engine's parsesAsUserEffectCall (noisemaker a78f54eb): a
-// `search user` program can call func() only when the name is none of the
-// lexer's reserved keywords, a surface reference (o1, s1, vol2, ...) or a
-// call the parser turns into another node (osc, midi, audio, read, read3d,
-// from). The mock has no lexer or parser, so it checks the documented
-// rejection classes directly.
-const RESERVED_CALL_NAMES = new Set([
-    'let', 'render', 'write', 'write3d', 'true', 'false', 'if', 'elif', 'else',
-    'break', 'continue', 'return', 'search', 'subchain',
-    'osc', 'midi', 'audio', 'read', 'read3d', 'from'
-])
-const parsesAsUserEffectCall = name =>
-    !RESERVED_CALL_NAMES.has(name) && !/^(?:o|s|vol|geo|xyz|vel|rgba|mesh)\d/.test(name)
 function mergeIntoEnumsEn() { return runtimeEnums }
 function addStarters(names) { names.forEach(name => starters.add(name)) }
 // Mirrors the engine's mergeIntoEnums: nothing to merge leaves enums untouched.
