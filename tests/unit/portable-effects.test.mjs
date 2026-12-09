@@ -24,14 +24,15 @@ class CanvasRenderer {
         return runtimeEnums
     }
     // Mirrors the shared CanvasRenderer.registerPortableEffect contract shipped
-    // in noisemaker cb22a05: validation, duplicate rejection, starter inference.
+    // in noisemaker d66096d0: validation, duplicate rejection, starter inference.
     async registerPortableEffect(definition) {
         const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
         const fail = message => { throw new Error(`Portable effect: ${message}`) }
         if (!isRecord(definition)) fail('expected a definition object')
         const { namespace, passes, shaders, globals, starter } = definition
         const func = definition.func ?? definition.name
-        if (typeof func !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(func)) fail('func must be a DSL identifier')
+        if (typeof func !== 'string' || !isValidIdentifier(func)) fail('func must be a DSL identifier')
+        if (!parsesAsUserEffectCall(func)) fail(`reserved func ${func}`)
         const reserved = [...Object.getOwnPropertyNames(Object.prototype), 'prototype']
         if (reserved.includes(func)) fail(`reserved func ${func}`)
         const pending = [definition]
@@ -81,9 +82,11 @@ class CanvasRenderer {
                 fail(`choices for ${key} must map names to ${spec.type === 'string' ? 'strings' : 'numbers'} or null`)
             }
         }
-        if (definition.paramAliases !== undefined && (!isRecord(definition.paramAliases) ||
-            Object.values(definition.paramAliases).some(target => typeof target !== 'string' || !Object.hasOwn(globals || {}, target)))) {
-            fail('paramAliases must map names to declared globals')
+        if (definition.paramAliases !== undefined) fail('paramAliases is no longer supported')
+        // The 2D and agent textures an effect hands on are texture names: the
+        // expander reads them as strings.
+        for (const field of ['outputTex', 'outputXyz', 'outputVel', 'outputRgba']) {
+            if (definition[field] !== undefined && !hasSource(definition[field])) fail(`${field} must be a nonempty texture name`)
         }
         if (runtimeEffects.has(`user.${func}`) || runtimeEffects.has(`user/${func}`)) fail(`user.${func} is already registered`)
         const previousBare = runtimeEffects.get(func)
@@ -106,6 +109,21 @@ class CanvasRenderer {
         return effect
     }
 }
+// Mirrors the engine's isValidIdentifier: a DSL identifier takes no dollar sign.
+const isValidIdentifier = name => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)
+// Mirrors the engine's parsesAsUserEffectCall (noisemaker a78f54eb): a
+// `search user` program can call func() only when the name is none of the
+// lexer's reserved keywords, a surface reference (o1, s1, vol2, ...) or a
+// call the parser turns into another node (osc, midi, audio, read, read3d,
+// from). The mock has no lexer or parser, so it checks the documented
+// rejection classes directly.
+const RESERVED_CALL_NAMES = new Set([
+    'let', 'render', 'write', 'write3d', 'true', 'false', 'if', 'elif', 'else',
+    'break', 'continue', 'return', 'search', 'subchain',
+    'osc', 'midi', 'audio', 'read', 'read3d', 'from'
+])
+const parsesAsUserEffectCall = name =>
+    !RESERVED_CALL_NAMES.has(name) && !/^(?:o|s|vol|geo|xyz|vel|rgba|mesh)\d/.test(name)
 function mergeIntoEnumsEn() { return runtimeEnums }
 function addStarters(names) { names.forEach(name => starters.add(name)) }
 // Mirrors the engine's mergeIntoEnums: nothing to merge leaves enums untouched.
@@ -300,17 +318,58 @@ test('share modal packages the 3D definition and each shader language for re-sha
     }
 })
 
-test('uses engine registration for aliases and parameter declarations', async () => {
+test('uses engine registration for parameter declarations', async () => {
     const before = runtimeRegistrations.length
     await loader.registerPortableEffect({ ...data, func: 'cell3d',
-        paramAliases: { cellVariation: 'variation' },
         globals: { variation: { type: 'float', default: 100, min: 0, max: 100 } }
     })
     assert.equal(runtimeRegistrations.length, before + 1)
     const registered = runtimeRegistrations.at(-1)
     assert.equal(registered.namespace, 'user')
-    assert.equal(registered.instance.paramAliases.cellVariation, 'variation')
     assert.deepEqual(registered.instance.globals.variation, { type: 'float', default: 100, min: 0, max: 100 })
+})
+
+test('the mirrored contract rejects the retired paramAliases field', async () => {
+    await assert.rejects(() => loader.registerPortableEffect({ ...data, func: 'aliasedLegacy',
+        paramAliases: { cellVariation: 'variation' },
+        globals: { variation: { type: 'float', default: 100, min: 0, max: 100 } }
+    }), /Portable effect: paramAliases is no longer supported/)
+    assert.equal(runtimeEffects.has('user.aliasedLegacy'), false)
+    assert.equal(loader.getLoadedPortableEffects().has('user/aliasedLegacy'), false)
+})
+
+test('the mirrored contract rejects func names a search user program cannot call', async () => {
+    const keywords = ['let', 'render', 'write', 'write3d', 'true', 'false', 'if', 'elif',
+        'else', 'break', 'continue', 'return', 'search', 'subchain']
+    const parserCalls = ['osc', 'midi', 'audio', 'read', 'read3d', 'from']
+    const surfaceReferences = []
+    for (const prefix of ['o', 's', 'vol', 'geo', 'xyz', 'vel', 'rgba', 'mesh']) {
+        for (const suffix of ['0', '7', '12', '3Fx']) surfaceReferences.push(`${prefix}${suffix}`)
+    }
+    for (const func of [...keywords, ...parserCalls, ...surfaceReferences]) {
+        await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
+            ...loader.portableDefinition(data), func, shaders: data.shaders
+        }), new RegExp(`^Error: Portable effect: reserved func ${func}$`), func)
+        assert.equal(runtimeEffects.get(`user.${func}`), undefined, func)
+        assert.equal(runtimeEffects.get(`user/${func}`), undefined, func)
+        assert.equal(starters.has(`user.${func}`), false, func)
+    }
+    const accepted = await loader.registerPortableEffect({ ...data, func: 'callableName' })
+    assert.equal(runtimeEffects.get('user.callableName').instance, accepted.instance)
+})
+
+test('the mirrored contract validates handed-on texture names', async () => {
+    for (const field of ['outputTex', 'outputXyz', 'outputVel', 'outputRgba']) {
+        await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
+            ...loader.portableDefinition(data), func: `handOn_${field}`, shaders: data.shaders,
+            [field]: '   '
+        }), new RegExp(`^Error: Portable effect: ${field} must be a nonempty texture name$`), field)
+        assert.equal(runtimeEffects.get(`user.handOn_${field}`), undefined, field)
+    }
+    // 3D and geometry hand-on fields stay outside this check.
+    const registered = await loader.registerPortableEffect({ ...data, func: 'handOnOk' })
+    assert.equal(registered.instance.outputTex3d, 'volume')
+    assert.equal(registered.instance.outputGeo, 'geometry')
 })
 
 test('merges the engine registration result for generated choices', async () => {
@@ -346,7 +405,7 @@ for (const [label, payload] of [
     ['reserved func name', { ...data, func: 'constructor' }],
     ['missing shader source', { ...data, func: 'dryEffect', shaders: { main: { glsl: '  ' } } }],
     ['pass without a program', { ...data, func: 'programless', passes: [{ inputs: {} }] }],
-    ['paramAlias outside declared globals', { ...data, func: 'aliased', paramAliases: { size: 'volume' }, globals: {} }]
+    ['retired paramAliases field', { ...data, func: 'aliased', paramAliases: { size: 'volume' }, globals: {} }]
 ]) {
     test(`rejects ${label} from untrusted compositions`, async () => {
         await assert.rejects(() => loader.registerPortableEffect(payload))
