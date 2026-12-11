@@ -239,16 +239,22 @@ export function installSenderTransportCut(getEndpoint) {
 // number of times; every other status must still reach the expected text
 // within its own wait.
 export async function clickSyncAudioConnectRidingHelloDeadline(page) {
+    const status = page.locator('[data-id=sync-audio-status]')
     for (let attempt = 0; ; attempt++) {
+        // A long frame delays every control connection opened inside it by the
+        // same amount, so immediate retries all land in the same phase of the
+        // render loop and miss the daemon's hello deadline together. Stagger
+        // the retries across that cycle instead.
+        if (attempt > 0) await page.waitForTimeout(attempt * 700)
         await page.click('[data-id=sync-audio-connect]')
-        try {
-            await expect(page.locator('[data-id=sync-audio-status]')).toHaveText(
-                'Select a Sync input, then enable audio.', { timeout: 15_000 })
-            break
-        } catch (error) {
-            const status = await page.locator('[data-id=sync-audio-status]').textContent()
-            if (attempt === 2 || status !== 'control connection closed') throw error
-        }
+        // A hello that misses the daemon deadline closes within about a
+        // second, so wait for either that close or the connected prompt
+        // instead of burning the whole window on every failed attempt.
+        await expect(status).toHaveText(
+            /^(control connection closed|Select a Sync input, then enable audio\.)$/, { timeout: 15_000 })
+        const text = await status.textContent()
+        if (text === 'Select a Sync input, then enable audio.') return
+        if (attempt === 7) throw new Error(`Sync audio connect kept closing the control connection: ${text}`)
     }
 }
 
@@ -334,16 +340,20 @@ export function createNativeAudioGrant(setup, getEndpoint) {
         // hello deadline can abort it; the panel then reports the failure and
         // leaves the button on "enable" for an explicit retry. Retry that one
         // lifecycle close a bounded number of times; any other failure is
-        // surfaced as-is.
+        // surfaced as-is. A close lands within about a second, so wait for
+        // either the flip to "disable" or the close report instead of burning
+        // the whole window on every failed attempt.
         for (let attempt = 0; ; attempt++) {
+            if (attempt > 0) await page.waitForTimeout(attempt * 700)
             await page.click('[data-id=audio-toggle]')
-            try {
-                await expect(page.locator('[data-id=audio-toggle]')).toHaveText('disable')
-                break
-            } catch (error) {
+            await expect.poll(async () => {
+                const toggle = await page.locator('[data-id=audio-toggle]').textContent()
+                if (toggle === 'disable') return true
                 const status = await page.locator('[data-id=audio-status]').textContent()
-                if (attempt === 2 || !status.includes('control connection closed')) throw error
-            }
+                return status.includes('control connection closed')
+            }, { timeout: 15_000 }).toBeTruthy()
+            if ((await page.locator('[data-id=audio-toggle]').textContent()) === 'disable') break
+            if (attempt === 7) throw new Error('Sync audio enable kept closing the control connection')
         }
     }
 }
@@ -354,10 +364,26 @@ export function createNativeReceiverConnect(setup, getEndpoint) {
         await connectNativeAudioGrant(page, backend, viewport, endpointGetter)
         await page.evaluate(async () => {
             const sync = await import('/js/sync/audioInput.js')
-            await sync.connectSyncAudio()
             const { syncOutputController: output } = window.__poly
-            await output.connect()
-            await output.start('Polymorphic native receiver')
+            // The daemon's 1 s control-hello deadline can close any control
+            // connection the page opens while a heavy scene saturates the main
+            // thread — both the audio discovery and the output connect. Ride
+            // that one lifecycle close out a bounded number of times; any
+            // other failure is surfaced as-is.
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await sync.connectSyncAudio()
+                    await output.connect()
+                    await output.start('Polymorphic native receiver')
+                    break
+                } catch (error) {
+                    if (attempt === 7 || !(error?.name === 'SyncLifecycleError' && error.message === 'control connection closed')) throw error
+                    // Stagger retries across the render loop's frame cycle; a
+                    // long frame delays every connection opened inside it by
+                    // the same amount, so immediate retries fail together.
+                    await new Promise(resolve => setTimeout(resolve, attempt * 700))
+                }
+            }
         })
     }
 }
