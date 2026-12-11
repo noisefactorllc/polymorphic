@@ -562,3 +562,27 @@ test('useNativeShm follows the sequence watermark across a replacement ring and 
     assert.equal(owner.active, false)
     await owner.stop()
 })
+
+test('a native unsubscribe that throws on every call stops the queue once', bounded, async () => {
+    const track = Object.assign(new EventTarget(), { kind: 'video', label: 'Sync Camera', readyState: 'live' })
+    const errors = []
+    let unsubscribes = 0
+    const owner = new SyncCameraFrameQueue(track, {
+        isCurrent: () => true,
+        upload: () => ({ width: 1, height: 1 }),
+        onError: error => errors.push(error),
+        useNativeShm: true,
+        shmSubscriber: () => () => { unsubscribes++; throw new Error('native unsubscribe failed') }
+    })
+
+    // Every call throws, so a re-entrant stop would repeat this callback until
+    // the stack is gone and would never release the frame owner.
+    await owner.stop()
+
+    assert.equal(unsubscribes, 1, 'the failing unsubscribe runs once')
+    assert.equal(errors.length, 1, 'the failure is reported once')
+    assert.match(errors[0].message, /native unsubscribe failed/)
+    assert.equal(owner.active, false)
+    assert.equal(owner._shmUnsubscribe, null, 'the dead unsubscribe is cleared')
+    assert.equal(owner._watermark.owner, null, 'the frame owner is released')
+})

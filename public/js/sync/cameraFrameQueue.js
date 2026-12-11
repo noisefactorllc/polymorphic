@@ -218,24 +218,30 @@ export class SyncCameraFrameQueue {
         if (this._stopped) return this._stopped
         this.active = false
         this._clearShmStartupTimer()
-        if (this._shmUnsubscribe) {
-            try { this._shmUnsubscribe() } catch (error) { this._fail(error) }
-            this._shmUnsubscribe = null
-        }
-        // Defer the await so reentrant stop inside upload waits for the current
-        // upload promise assignment and its bitmap's finally block.
+        // Resolve the reentrancy guard before the unsubscribe callback runs. A
+        // callback that keeps throwing re-enters stop through _fail; without
+        // the guard each re-entry called it again until the stack was gone and
+        // cleanup never released the frame owner. The deferred body still
+        // waits for the current upload promise and its bitmap's finally block.
+        const pumpDone = this._pumpDone
+        const uploadDone = this._uploadDone
+        let cancelled = Promise.resolve()
         this._stopped = Promise.resolve().then(async () => {
-            await this._pumpDone
-            await this._uploadDone
+            await pumpDone
+            await uploadDone
             await cancelled
             if (this._reader) {
                 try { this._reader.releaseLock() } catch (error) { this._fail(error) }
             }
             if (this._watermark.owner === this) this._watermark.owner = null
         })
+        const unsubscribe = this._shmUnsubscribe
+        this._shmUnsubscribe = null
+        if (unsubscribe) {
+            try { unsubscribe() } catch (error) { this._fail(error) }
+        }
         this.track.removeEventListener('ended', this._ended)
         while (this._pending.length) this._close(this._pending.shift())
-        let cancelled = Promise.resolve()
         if (this._reader) {
             try { cancelled = Promise.resolve(this._reader.cancel()).catch(error => this._fail(error)) }
             catch (error) { this._fail(error); cancelled = Promise.resolve() }
