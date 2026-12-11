@@ -334,6 +334,13 @@ export function createNativeAudioGrant(setup, getEndpoint) {
         await setup(page, true, backend)
         expect(await page.evaluate(() => window.__poly.renderer.backend)).toBe(backend)
         await page.evaluate(() => window.__poly.liveInputsPanel.open())
+        // The daemon closes any control connection whose hello a long render
+        // frame delays past its 1 s deadline; the volume-rendering legs can
+        // hold the main thread for many seconds at a time under software
+        // WebGL. Stop the render loop while every control connection of the
+        // connect and enable steps opens, and let the caller start it again
+        // once its output is running.
+        await page.evaluate(() => window.__poly.renderer.stop())
         await clickSyncAudioConnectRidingHelloDeadline(page)
         await page.selectOption('[data-id=audio-device]', 'sync-audio:audio_2')
         // The enable attempt opens its own control connection, so the same
@@ -385,6 +392,7 @@ export function createNativeReceiverConnect(setup, getEndpoint) {
                 }
             }
         })
+        await page.evaluate(() => window.__poly.renderer.start())
     }
 }
 
@@ -411,6 +419,8 @@ export function createNativeOutputDialogDrive(setup, getEndpoint) {
         await action.click()
         await expect(state).toHaveText('Sending', { timeout: 15_000 })
         await expect(page.locator('#syncOutputLiveBadge')).toBeVisible()
+        // The output's control connections are done; resume rendering.
+        await page.evaluate(() => window.__poly.renderer.start())
         return { action, state, dialog }
     }
 }
