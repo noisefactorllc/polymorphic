@@ -174,11 +174,11 @@ function head({ title, description, canonical, extraHead = '' }) {
     <meta property="og:title" content="${esc(title)}">
     <meta property="og:description" content="${esc(description)}">
     <meta property="og:url" content="${esc(canonical)}">
-    <meta property="og:image" content="${SITE}/img/og-image.png">
+    <meta property="og:image" content="https://noisefactor.io/img/og/polymorphic.jpg">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="${esc(title)}">
     <meta name="twitter:description" content="${esc(description)}">
-    <meta name="twitter:image" content="${SITE}/img/og-image.png">
+    <meta name="twitter:image" content="https://noisefactor.io/img/og/polymorphic.jpg">
     <link rel="preconnect" href="${FONTS.replace('/fonts', '')}" crossorigin>
     <link rel="preconnect" href="https://shaders.noisedeck.app" crossorigin>
     <link rel="preload" href="${FONTS}/comfortaa/Comfortaa-Block.woff2" as="font" type="font/woff2" crossorigin>
