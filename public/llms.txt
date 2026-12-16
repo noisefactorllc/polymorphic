@@ -58,7 +58,7 @@ Every command prints JSON, except `program` and `commands`, which print text
 keeps it. The exit code is 0 for success, 1 when the app refused the command
 (read `result.envelope.error.code`), and 2 when the tool could not run it
 (read `error.code`; the codes are listed below).
-`node seance-agent.mjs help` lists every option.
+`node seance-agent.mjs help` lists every command.
 
 How it works, so you can explain it to the person:
 
