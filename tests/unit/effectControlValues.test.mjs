@@ -149,3 +149,49 @@ test('volumeSizeOwner returns null when the owner cannot be found', () => {
     const plans = [{ chain: [{ op: 'render.render3d', temp: 0, from: null }] }]
     assert.strictEqual(volumeSizeOwner(plans, [{ stepIndex: 0, inheritsVolumeSize: true }], 0), null)
 })
+
+// Two chains write vol0, then a third reads it. The engine binds the read to
+// the latest write3d before it, so the size control has to follow that one.
+const twoWriterPlans = [
+    { chain: [
+        { op: 'synth3d.noise3d', temp: 0, from: null, args: { seed: 1 } },
+        { op: '_write3d', temp: 1, from: 0, builtin: true, args: { tex3d: { kind: 'vol', name: 'vol0' } } },
+    ] },
+    { chain: [
+        { op: 'synth3d.noise3d', temp: 2, from: null, args: { seed: 2 } },
+        { op: '_write3d', temp: 3, from: 2, builtin: true, args: { tex3d: { kind: 'vol', name: 'vol0' } } },
+    ] },
+    { chain: [
+        { op: '_read3d', temp: 4, from: null, builtin: true, args: { tex3d: { kind: 'vol', name: 'vol0' } } },
+        { op: 'render.render3d', temp: 5, from: 4 },
+    ] },
+]
+const twoWriterPasses = [
+    { stepIndex: 0 }, { stepIndex: 1 }, { stepIndex: 2 }, { stepIndex: 3 },
+    { stepIndex: 5, inheritsVolumeSize: true },
+]
+
+test('volumeSizeOwner follows a read3d to the latest write3d before it', () => {
+    assert.strictEqual(volumeSizeOwner(twoWriterPlans, twoWriterPasses, 5), 2)
+})
+
+test('volumeSizeOwner keeps the earlier write3d when the read sits between two writes', () => {
+    const plans = [twoWriterPlans[0], twoWriterPlans[2], twoWriterPlans[1]]
+    const passes = [
+        { stepIndex: 0 }, { stepIndex: 1 },
+        { stepIndex: 5, inheritsVolumeSize: true },
+        { stepIndex: 2 }, { stepIndex: 3 },
+    ]
+    assert.strictEqual(volumeSizeOwner(plans, passes, 5), 0)
+})
+
+test('volumeSizeOwner follows a previous-frame read to the last write3d in the frame', () => {
+    // scene() reads vol0 before either chain writes it, so the engine reads the
+    // previous frame's volume and the last write of the frame feeds it.
+    const plans = [twoWriterPlans[2], twoWriterPlans[0], twoWriterPlans[1]]
+    const passes = [
+        { stepIndex: 5, inheritsVolumeSize: true },
+        { stepIndex: 0 }, { stepIndex: 1 }, { stepIndex: 2 }, { stepIndex: 3 },
+    ]
+    assert.strictEqual(volumeSizeOwner(plans, passes, 5), 2)
+})

@@ -225,17 +225,36 @@ export function volumeSizeOwner(plans, passes, stepIndex) {
     if (!inherits(stepIndex)) return stepIndex
 
     const steps = new Map()
+    // Program order per temp, so a volume read resolves to the write the engine
+    // binds for it rather than to the first step that names that volume.
+    const order = new Map()
+    let position = 0
     for (const plan of plans || []) {
         for (const step of plan?.chain || []) {
-            if (typeof step?.temp === 'number') steps.set(step.temp, step)
+            if (typeof step?.temp === 'number') {
+                steps.set(step.temp, step)
+                order.set(step.temp, position++)
+            }
         }
     }
     const volumeName = (tex) => (tex && typeof tex === 'object' ? tex.name : tex) || null
-    const writerOf = (name) => {
-        for (const step of steps.values()) {
-            if (step.op === '_write3d' && volumeName(step.args?.tex3d) === name) return step
-        }
-        return null
+    /**
+     * The write3d the engine binds for a read of `name` at `readerTemp`.
+     *
+     * The engine gives a volume to the latest write3d that precedes the read in
+     * program order, and to the last write in the frame when no write precedes
+     * it (a previous-frame read). A volume written by more than one chain must
+     * resolve the same way here, or the size control drives a generator whose
+     * volume the read never sees.
+     */
+    const writerOf = (name, readerTemp) => {
+        const writers = [...steps.values()]
+            .filter(step => step.op === '_write3d' && volumeName(step.args?.tex3d) === name)
+            .sort((a, b) => order.get(a.temp) - order.get(b.temp))
+        if (writers.length === 0) return null
+        const readerOrder = order.get(readerTemp)
+        const earlier = writers.filter(writer => order.get(writer.temp) < readerOrder)
+        return earlier.length > 0 ? earlier[earlier.length - 1] : writers[writers.length - 1]
     }
 
     const seen = new Set()
@@ -245,7 +264,7 @@ export function volumeSizeOwner(plans, passes, stepIndex) {
         let prev = typeof current.from === 'number' ? steps.get(current.from) : null
         if (!prev) return null
         if (prev.op === '_read3d') {
-            const writer = writerOf(volumeName(prev.args?.tex3d))
+            const writer = writerOf(volumeName(prev.args?.tex3d), prev.temp)
             prev = writer && typeof writer.from === 'number' ? steps.get(writer.from) : null
             if (!prev) return null
         }
