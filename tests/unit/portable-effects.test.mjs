@@ -33,18 +33,20 @@ class CanvasRenderer {
         const func = definition.func ?? definition.name
         // Mirrors the engine's isValidIdentifier: a DSL identifier takes no dollar sign.
         if (typeof func !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(func)) fail('func must be a DSL identifier')
-        // Mirrors the engine's parsesAsUserEffectCall (noisemaker a78f54eb): a
+        // Mirrors the engine's parsesAsUserEffectCall (noisemaker 059a2157): a
         // `search user` program can call func() only when the name is none of
-        // the lexer's reserved keywords, a surface reference (o1, s1, vol2,
-        // ...) or a call the parser turns into another node (osc, midi, audio,
-        // read, read3d, from). The mock has no lexer or parser, so it checks
-        // the documented rejection classes directly.
+        // the lexer's reserved keywords, a bare surface reference (o1, s1,
+        // vol2, ...) or a call the parser turns into another node (osc, midi,
+        // audio, read, read3d, from). The mock has no lexer or parser, so it
+        // checks the documented rejection classes directly. A surface
+        // reference is digits with no identifier character after them; a name
+        // such as o3Fx lexes as one identifier and stays callable.
         const uncallable = new Set([
             'let', 'render', 'write', 'write3d', 'true', 'false', 'if', 'elif', 'else',
             'break', 'continue', 'return', 'search', 'subchain',
             'osc', 'midi', 'audio', 'read', 'read3d', 'from'
         ])
-        if (uncallable.has(func) || /^(?:o|s|vol|geo|xyz|vel|rgba|mesh)\d/.test(func)) fail(`reserved func ${func}`)
+        if (uncallable.has(func) || /^(?:o|s|vol|geo|xyz|vel|rgba|mesh)\d+$/.test(func)) fail(`reserved func ${func}`)
         const reserved = [...Object.getOwnPropertyNames(Object.prototype), 'prototype']
         if (reserved.includes(func)) fail(`reserved func ${func}`)
         const pending = [definition]
@@ -341,7 +343,7 @@ test('the mirrored contract rejects func names a search user program cannot call
     const parserCalls = ['osc', 'midi', 'audio', 'read', 'read3d', 'from']
     const surfaceReferences = []
     for (const prefix of ['o', 's', 'vol', 'geo', 'xyz', 'vel', 'rgba', 'mesh']) {
-        for (const suffix of ['0', '7', '12', '3Fx']) surfaceReferences.push(`${prefix}${suffix}`)
+        for (const suffix of ['0', '7', '12']) surfaceReferences.push(`${prefix}${suffix}`)
     }
     for (const func of [...keywords, ...parserCalls, ...surfaceReferences]) {
         await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
@@ -353,6 +355,25 @@ test('the mirrored contract rejects func names a search user program cannot call
     }
     const accepted = await loader.registerPortableEffect({ ...data, func: 'callableName' })
     assert.equal(runtimeEffects.get('user.callableName').instance, accepted.instance)
+})
+
+test('the mirrored contract accepts func names that continue a surface-reference prefix', async () => {
+    // The engine lexer reads a surface reference only as bare digits. A name
+    // that carries an identifier character after the digits is one IDENT, so
+    // a `search user` program can call it and the shared contract registers it.
+    const callable = ['o3Fx', 'o0x', 'o8_val', 's1Tools', 'vol0x', 'mesh0Tools']
+    for (const func of callable) {
+        const registered = await loader.registerPortableEffect({ ...data, func })
+        assert.equal(runtimeEffects.get(`user.${func}`).instance, registered.instance, func)
+        assert.equal(runtimeEffects.get(func), undefined, func)
+    }
+    // The bare reference itself stays uncallable.
+    for (const func of ['o1', 's1', 'vol0', 'mesh6']) {
+        await assert.rejects(() => new CanvasRenderer().registerPortableEffect({
+            ...loader.portableDefinition(data), func, shaders: data.shaders
+        }), new RegExp(`^Error: Portable effect: reserved func ${func}$`), func)
+        assert.equal(runtimeEffects.get(`user.${func}`), undefined, func)
+    }
 })
 
 test('the mirrored contract validates handed-on texture names', async () => {
